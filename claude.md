@@ -115,19 +115,28 @@
 
 ## 주요 클래스
 
-### Arrow
+### FileViewerWidget (QWidget)
+파일 내용 및 주석 표시
+- 편집 가능한 에디터 (QTextEdit)
+- `# [NOTE]` 형식으로 주석 작성
+- 저장 버튼: 주석 추출 및 분리 저장
+- 원본 새로고침: MD5 해시 비교 후 병합
+
+### Arrow (QGraphicsPathItem)
 화살표 그래픽 아이템
 - 두 노드 연결
 - 라벨 표시 (반투명 배경)
 - 노드 경계 교차점 계산
 - 동적 위치 업데이트
+- 선택 가능 (ItemIsSelectable)
 
 ### EditableTextItem (QGraphicsTextItem)
 편집 가능한 텍스트
-- 클릭으로 편집 모드 진입
+- 클릭으로 편집 모드 진입 및 전체 선택
 - 엔터로 편집 종료
 - 빈 텍스트 자동 복원
 - 30자 제한 (선택적)
+- 포커스 해제 시 선택 해제
 
 ### FileNode (QGraphicsItem)
 드래그 가능한 노드
@@ -135,20 +144,26 @@
 - 링크 텍스트 (EditableTextItem)
 - 연결된 화살표 관리
 - 이동 시 화살표 자동 업데이트
+- 파일 연결 정보 (connected_file, cached_content, original_hash, file_annotations)
 
 ### NodeGraphicsView (QGraphicsView)
 노드 그래프 뷰
 - 확대/축소, 패닝
 - 동적 씬 확장
-- 컨텍스트 메뉴
+- 러버밴드 드래그 선택
+- 컨텍스트 메뉴 (Add File, Connect File, Import/Reference/Evaluation)
 - 화살표 생성 모드 관리
-- F 키 포커싱
+- F 키 다중 노드 포커싱
+- Delete/Backspace 키 삭제
 - 저장/불러오기 (`save_to_file`, `load_from_file`)
+- 메인 윈도우 찾기 (`get_main_window`)
 
 ### FileReferenceAnalyzer (QMainWindow)
 메인 윈도우
-- 탭 기반 UI
-- 파일 메뉴 (Open, Save, Save As)
+- 탭 기반 UI (노드 그래프, 파일 참조 분석)
+- 노드 그래프 탭: 좌우 스플리터 (그래프 + 파일 뷰어)
+- 파일 메뉴 (Open, Save, Save As, New File)
+- 파일 뷰어 열기 (`open_file_viewer`)
 - 현재 탭에 따른 저장/불러오기 분기
 
 ## 해결된 이슈
@@ -173,13 +188,75 @@
    - 원인: TextEditorInteraction이 항상 활성화
    - 해결: 엔터 키로 편집 종료 시 view에 포커스 이동
 
+6. **텍스트 클릭 시 전체 선택 안됨**:
+   - 원인: `super().focusInEvent()` 호출 후 Qt가 기본 동작으로 선택 해제
+   - 해결: `mousePressEvent`에서 포커스 여부 확인 후 새로 포커스 얻을 때만 전체 선택
+
+7. **파일 뷰어 segmentation fault**:
+   - 원인: 레이아웃 삭제 시 메모리 문제
+   - 해결: `deleteLater()` 제거, 레이아웃 재사용
+
+8. **스플리터 크기 조절 안됨**:
+   - 원인: QSplitter를 QHBoxLayout에 추가
+   - 해결: QSplitter를 직접 탭 위젯으로 반환, 핸들 크기 5px 설정
+
+### 8. 노드 및 화살표 삭제 기능
+- **Delete/Backspace 키**: 선택된 노드 또는 화살표 삭제
+- **노드 삭제 시**: 연결된 모든 화살표도 자동 삭제
+- **화살표 선택**: 화살표 클릭으로 선택 가능 (`ItemIsSelectable`)
+
+### 9. 다중 선택 및 포커싱
+- **러버밴드 선택**: 마우스 드래그로 여러 노드 선택
+- **다중 노드 포커싱**: F 키로 선택된 모든 노드를 화면에 맞춤 (80% 크기)
+
+### 10. 텍스트 선택 개선
+- **클릭 시 전체 선택**: 텍스트 필드 클릭 시 전체 하이라이트
+- **편집 중**: 이미 편집 중이면 일반 커서 이동 가능
+- **포커스 해제**: 다른 곳 클릭 시 하이라이트 자동 해제
+
+### 11. 파일 연결 시스템 (Connect File)
+- **컨텍스트 메뉴**: 노드 우클릭 → "Connect File" 메뉴 추가
+- **파일 선택**: 다이얼로그로 파일 선택 및 연결
+- **자동 정보 입력**: 노드 이름을 파일명으로, 링크를 파일 경로로 자동 설정
+- **파일 해시**: MD5 해시로 원본 변경 감지
+
+### 12. 파일 뷰어 및 주석 시스템
+- **UI 구조**: 노드 그래프 탭이 좌우 분할 (좌: 그래프, 우: 파일 뷰어)
+- **스플리터**: 크기 조절 가능한 수평 스플리터 (60:40 비율)
+- **편집 가능한 에디터**: QTextEdit으로 파일 내용 표시 및 편집
+- **주석 형식**: `# [NOTE] 주석내용` 형식으로 라인 끝에 추가
+- **저장 기능**: 주석과 원본 내용 분리하여 저장
+- **원본 새로고침**: 원본 파일 변경 시 주석 유지하면서 내용 업데이트
+
+### 13. 파일 주석 데이터 저장
+- **JSON 구조 확장**:
+  ```json
+  {
+    "nodes": [...],
+    "arrows": [...],
+    "file_annotations": {
+      "node_0": {
+        "original_path": "/path/to/file.py",
+        "original_hash": "md5_hash",
+        "cached_content": "파일 내용",
+        "annotations": {
+          "5": "라인 5 주석",
+          "12": "라인 12 주석"
+        }
+      }
+    }
+  }
+  ```
+- **불러오기**: 파일 연결 정보 및 주석 복원
+
 ## 다음 단계 (예정)
-- 노드 삭제 기능
-- 화살표 삭제 기능
+- 파일 뷰어 UI 개선 (라인 번호 표시)
+- Diff 기반 스마트 주석 병합
 - Undo/Redo 기능
 - 노드 스타일 커스터마이징
 - 미니맵 표시
 - 검색 기능
+- 탭 닫기 기능
 
 ## 파일 구조
 ```

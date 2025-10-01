@@ -18,8 +18,157 @@ from PySide2.QtWidgets import (QApplication, QMainWindow, QVBoxLayout,
                                QLineEdit, QMenuBar, QTabWidget)
 from PySide2.QtCore import Qt, QProcess, Signal, QTimer, QRectF, QPointF
 from PySide2.QtGui import QColor, QFont, QTextCursor, QPainter, QPen, QBrush
-from PySide2.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsItem, QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsPathItem
-from PySide2.QtGui import QPainterPath
+from PySide2.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsItem, QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsPathItem, QPlainTextEdit, QSplitter, QTextBrowser
+from PySide2.QtGui import QPainterPath, QTextCharFormat, QColor as QColor2, QFont as QFont2
+
+
+class FileViewerWidget(QWidget):
+    """파일 내용 + 주석을 표시하는 위젯 (단일 에디터)"""
+    def __init__(self, node, parent=None):
+        super().__init__(parent)
+        self.node = node
+        self.init_ui()
+        self.load_file_content()
+
+    def init_ui(self):
+        """UI 초기화"""
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        # 상단: 파일 경로 + 버튼
+        top_bar = QWidget()
+        top_layout = QHBoxLayout()
+        top_layout.setContentsMargins(5, 5, 5, 5)
+
+        path_label = QLabel(f"📄 {self.node.connected_file}")
+        path_label.setStyleSheet("font-weight: bold;")
+        top_layout.addWidget(path_label)
+
+        top_layout.addStretch()
+
+        # 저장 버튼
+        save_btn = QPushButton("저장")
+        save_btn.clicked.connect(self.save_content)
+        top_layout.addWidget(save_btn)
+
+        # 새로고침 버튼
+        refresh_btn = QPushButton("원본 새로고침")
+        refresh_btn.clicked.connect(self.refresh_original)
+        top_layout.addWidget(refresh_btn)
+
+        top_bar.setLayout(top_layout)
+        layout.addWidget(top_bar)
+
+        # 파일 에디터 (편집 가능)
+        from PySide2.QtWidgets import QTextEdit
+        self.editor = QTextEdit()
+        self.editor.setLineWrapMode(QTextEdit.NoWrap)
+        self.editor.setStyleSheet("""
+            QTextEdit {
+                font-family: 'Monaco', 'Menlo', 'Courier New', monospace;
+                font-size: 12px;
+                background-color: #ffffff;
+                color: #000000;
+                border: 1px solid #ccc;
+            }
+        """)
+        layout.addWidget(self.editor)
+
+        # 안내 메시지
+        info_label = QLabel("💡 주석을 추가하려면 원하는 라인 끝에 # [NOTE] 주석내용 형식으로 작성하세요.")
+        info_label.setStyleSheet("color: gray; font-size: 11px; padding: 5px;")
+        layout.addWidget(info_label)
+
+        self.setLayout(layout)
+
+    def load_file_content(self):
+        """파일 내용 로드 (주석 포함)"""
+        content = self.node.cached_content
+        lines = content.split('\n')
+
+        # 기존 주석을 라인에 추가
+        annotated_lines = []
+        for i, line in enumerate(lines):
+            line_num = str(i + 1)
+            if line_num in self.node.file_annotations:
+                # 주석이 있으면 라인 끝에 추가
+                annotation = self.node.file_annotations[line_num]
+                annotated_lines.append(f"{line}  # [NOTE] {annotation}")
+            else:
+                annotated_lines.append(line)
+
+        self.editor.setPlainText('\n'.join(annotated_lines))
+
+    def save_content(self):
+        """에디터 내용 저장 (주석 추출)"""
+        content = self.editor.toPlainText()
+        lines = content.split('\n')
+
+        # 주석 추출 및 원본 복원
+        clean_lines = []
+        new_annotations = {}
+
+        for i, line in enumerate(lines):
+            line_num = str(i + 1)
+            # # [NOTE] 패턴 찾기
+            if '# [NOTE]' in line:
+                parts = line.split('# [NOTE]', 1)
+                clean_lines.append(parts[0].rstrip())
+                if len(parts) > 1:
+                    new_annotations[line_num] = parts[1].strip()
+            else:
+                clean_lines.append(line)
+
+        # 노드에 저장
+        self.node.cached_content = '\n'.join(clean_lines)
+        self.node.file_annotations = new_annotations
+
+        from PySide2.QtWidgets import QMessageBox
+        QMessageBox.information(self, "저장 완료", "변경 사항이 저장되었습니다.")
+
+    def refresh_original(self):
+        """원본 파일을 새로 읽어서 변경 사항 병합"""
+        import hashlib
+
+        try:
+            with open(self.node.connected_file, 'r', encoding='utf-8') as f:
+                new_content = f.read()
+        except Exception as e:
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "파일 읽기 오류", f"파일을 읽을 수 없습니다:\n{str(e)}")
+            return
+
+        new_hash = hashlib.md5(new_content.encode('utf-8')).hexdigest()
+
+        if new_hash == self.node.original_hash:
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.information(self, "변경 없음", "원본 파일에 변경 사항이 없습니다.")
+            return
+
+        # 원본이 변경되었으면 병합
+        from PySide2.QtWidgets import QMessageBox
+        reply = QMessageBox.question(
+            self,
+            "원본 파일 변경 감지",
+            "원본 파일이 변경되었습니다. 주석을 유지하면서 새 내용을 반영하시겠습니까?\n(라인 번호가 변경되면 주석 위치가 맞지 않을 수 있습니다)",
+            QMessageBox.Yes | QMessageBox.No
+        )
+
+        if reply == QMessageBox.Yes:
+            # 기존 주석 백업
+            old_annotations = self.node.file_annotations.copy()
+
+            # 새 내용 저장
+            self.node.cached_content = new_content
+            self.node.original_hash = new_hash
+
+            # 주석 유지 (라인 번호 기준)
+            self.node.file_annotations = old_annotations
+
+            # 다시 로드
+            self.load_file_content()
+
+            QMessageBox.information(self, "새로고침 완료", "원본 파일 내용이 업데이트되었습니다.\n주석은 라인 번호 기준으로 유지됩니다.")
 
 
 class Arrow(QGraphicsPathItem):
@@ -35,6 +184,9 @@ class Arrow(QGraphicsPathItem):
         pen = QPen(QColor(100, 100, 100), 2)
         pen.setStyle(Qt.SolidLine)
         self.setPen(pen)
+
+        # 화살표 선택 가능하게 설정
+        self.setFlag(QGraphicsItem.ItemIsSelectable, True)
 
         # 레이블 텍스트 (배경과 함께)
         self.label = QGraphicsTextItem(self)
@@ -214,6 +366,7 @@ class EditableTextItem(QGraphicsTextItem):
         self.default_text = ""
         self.is_name_field = True
         self.is_editing = False  # 편집 중인지 추적
+        self.select_on_focus = False  # 포커스 시 선택 여부
         # 포커스를 잃지 않도록 설정
         self.setFlag(QGraphicsItem.ItemIsFocusable, True)
 
@@ -224,6 +377,18 @@ class EditableTextItem(QGraphicsTextItem):
         """텍스트가 변경되면 부모 노드의 크기 업데이트"""
         if self.is_name_field and isinstance(self.parentItem(), FileNode):
             self.parentItem().update_node_size()
+
+    def mousePressEvent(self, event):
+        """마우스 클릭 시 전체 텍스트 선택"""
+        # 부모 클래스의 이벤트 처리 (포커스 얻기)
+        super().mousePressEvent(event)
+
+        # 포커스를 얻은 직후 전체 텍스트 선택
+        if self.hasFocus():
+            from PySide2.QtGui import QTextCursor
+            cursor = self.textCursor()
+            cursor.select(QTextCursor.Document)
+            self.setTextCursor(cursor)
 
     def focusInEvent(self, event):
         """포커스를 얻을 때 편집 모드 시작"""
@@ -240,6 +405,13 @@ class EditableTextItem(QGraphicsTextItem):
                 self.setPlainText("새 노드")
             else:
                 self.setPlainText("링크 없음")
+
+        # 텍스트 선택 해제
+        from PySide2.QtGui import QTextCursor
+        cursor = self.textCursor()
+        cursor.clearSelection()
+        self.setTextCursor(cursor)
+
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event):
@@ -285,6 +457,12 @@ class FileNode(QGraphicsItem):
 
         # 연결된 화살표들
         self.arrows = []
+
+        # 연결된 파일 정보
+        self.connected_file = None  # 연결된 파일 경로
+        self.file_annotations = {}  # 라인별 주석 {line_number: annotation_text}
+        self.cached_content = ""  # 캐시된 파일 내용
+        self.original_hash = ""  # 원본 파일 해시
 
         # 위치 설정
         self.setPos(x, y)
@@ -374,7 +552,7 @@ class NodeGraphicsView(QGraphicsView):
 
         # View 설정
         self.setRenderHint(QPainter.Antialiasing)
-        self.setDragMode(QGraphicsView.NoDrag)  # 기본은 드래그 없음
+        self.setDragMode(QGraphicsView.RubberBandDrag)  # 러버밴드로 노드 선택
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
 
         # 키보드 포커스 활성화
@@ -442,6 +620,7 @@ class NodeGraphicsView(QGraphicsView):
             self.panning = True
             self.pan_start_pos = event.pos()
             self.setCursor(Qt.ClosedHandCursor)
+            self.setDragMode(QGraphicsView.NoDrag)  # 패닝 중에는 러버밴드 비활성화
             event.accept()
         else:
             super().mousePressEvent(event)
@@ -480,6 +659,7 @@ class NodeGraphicsView(QGraphicsView):
             self.panning = False
             self.pan_start_pos = None
             self.setCursor(Qt.ArrowCursor)
+            self.setDragMode(QGraphicsView.RubberBandDrag)  # 패닝 종료 후 러버밴드 복원
             event.accept()
         else:
             super().mouseReleaseEvent(event)
@@ -659,6 +839,28 @@ class NodeGraphicsView(QGraphicsView):
                 event.accept()
                 return
 
+        # Delete 키 또는 Backspace 키: 선택된 아이템 삭제
+        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            # 텍스트 편집 중인지 확인
+            focus_item = self.scene.focusItem()
+            if isinstance(focus_item, EditableTextItem) and focus_item.is_editing:
+                # 텍스트 편집 중이면 일반 키 입력으로 처리
+                super().keyPressEvent(event)
+                return
+
+            # 선택된 아이템 삭제
+            selected_items = self.scene.selectedItems()
+            if selected_items:
+                for item in selected_items:
+                    if isinstance(item, FileNode):
+                        # 노드 삭제 시 연결된 화살표도 삭제
+                        self.remove_node(item)
+                    elif isinstance(item, Arrow):
+                        # 화살표 삭제
+                        self.remove_arrow(item)
+                event.accept()
+                return
+
         # F 키 확인: 소문자 'f' 또는 Qt.Key_F (70)
         is_f_key = (event.key() == Qt.Key_F) or (event.text().lower() == 'f')
 
@@ -677,18 +879,18 @@ class NodeGraphicsView(QGraphicsView):
             # 선택된 노드가 있으면 포커싱
             selected_items = self.scene.selectedItems()
             if selected_items:
-                # FileNode인 경우만 포커스
-                node = None
+                # 선택된 모든 FileNode 수집
+                selected_nodes = []
                 for item in selected_items:
                     if isinstance(item, FileNode):
-                        node = item
-                        break
+                        selected_nodes.append(item)
                     elif hasattr(item, 'parentItem') and isinstance(item.parentItem(), FileNode):
-                        node = item.parentItem()
-                        break
+                        parent = item.parentItem()
+                        if parent not in selected_nodes:
+                            selected_nodes.append(parent)
 
-                if node:
-                    self.focus_on_node(node)
+                if selected_nodes:
+                    self.focus_on_nodes(selected_nodes)
                     event.accept()
                     return
 
@@ -731,6 +933,72 @@ class NodeGraphicsView(QGraphicsView):
 
         # 노드 중앙으로 이동
         self.centerOn(node_rect.center())
+
+    def focus_on_nodes(self, nodes):
+        """선택된 모든 노드들을 화면에 맞춰 포커스"""
+        if not nodes:
+            return
+
+        # 모든 노드를 포함하는 경계 사각형 계산
+        combined_rect = nodes[0].sceneBoundingRect()
+        for node in nodes[1:]:
+            combined_rect = combined_rect.united(node.sceneBoundingRect())
+
+        # 뷰의 크기
+        view_rect = self.viewport().rect()
+
+        # 모든 노드가 뷰의 80% 크기에 맞도록 줌 레벨 계산
+        target_ratio = 0.8
+
+        # 가로/세로 비율 중 작은 값 사용
+        width_ratio = (view_rect.width() * target_ratio) / combined_rect.width()
+        height_ratio = (view_rect.height() * target_ratio) / combined_rect.height()
+        target_zoom = min(width_ratio, height_ratio)
+
+        # 현재 줌 레벨과 비교하여 스케일 팩터 계산
+        scale_factor = target_zoom / self.zoom_level
+
+        # 줌 레벨 제한 확인
+        new_zoom = self.zoom_level * scale_factor
+        if new_zoom < 0.1:
+            scale_factor = 0.1 / self.zoom_level
+            new_zoom = 0.1
+        elif new_zoom > 3.0:
+            scale_factor = 3.0 / self.zoom_level
+            new_zoom = 3.0
+
+        # 줌 적용
+        self.zoom_level = new_zoom
+        self.scale(scale_factor, scale_factor)
+
+        # 모든 노드의 중앙으로 이동
+        self.centerOn(combined_rect.center())
+
+    def remove_node(self, node):
+        """노드와 연결된 화살표 삭제"""
+        if not isinstance(node, FileNode):
+            return
+
+        # 노드에 연결된 모든 화살표 찾기
+        arrows_to_remove = []
+        for item in self.scene.items():
+            if isinstance(item, Arrow):
+                if item.start_node == node or item.end_node == node:
+                    arrows_to_remove.append(item)
+
+        # 화살표 삭제
+        for arrow in arrows_to_remove:
+            self.scene.removeItem(arrow)
+
+        # 노드 삭제
+        self.scene.removeItem(node)
+
+    def remove_arrow(self, arrow):
+        """화살표 삭제"""
+        if not isinstance(arrow, Arrow):
+            return
+
+        self.scene.removeItem(arrow)
 
     def add_node(self, x=0, y=0):
         """새 노드 추가"""
@@ -776,6 +1044,12 @@ class NodeGraphicsView(QGraphicsView):
         """노드 컨텍스트 메뉴"""
         menu = QMenu()
 
+        connect_file_action = QAction("Connect File", menu)
+        connect_file_action.triggered.connect(lambda: self.connect_file_to_node(node))
+        menu.addAction(connect_file_action)
+
+        menu.addSeparator()
+
         import_action = QAction("Import", menu)
         import_action.triggered.connect(lambda: self.start_arrow_mode('import', node))
         menu.addAction(import_action)
@@ -790,6 +1064,67 @@ class NodeGraphicsView(QGraphicsView):
 
         # 메뉴 표시
         menu.exec_(self.mapToGlobal(pos))
+
+    def connect_file_to_node(self, node):
+        """노드에 파일 연결"""
+        from PySide2.QtWidgets import QFileDialog
+        import hashlib
+
+        print(f"[DEBUG] connect_file_to_node 시작")
+
+        # 파일 선택 다이얼로그
+        file_path, _ = QFileDialog.getOpenFileName(
+            None,
+            "연결할 파일 선택",
+            "",
+            "All Files (*)"
+        )
+
+        if not file_path:
+            print(f"[DEBUG] 파일 선택 취소됨")
+            return
+
+        print(f"[DEBUG] 선택된 파일: {file_path}")
+
+        # 파일 읽기
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+        except Exception as e:
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.warning(None, "파일 읽기 오류", f"파일을 읽을 수 없습니다:\n{str(e)}")
+            return
+
+        # 파일 해시 계산
+        file_hash = hashlib.md5(content.encode('utf-8')).hexdigest()
+
+        # 노드에 파일 정보 저장
+        node.connected_file = file_path
+        node.cached_content = content
+        node.original_hash = file_hash
+
+        # 노드 이름을 파일명으로 변경
+        import os
+        file_name = os.path.basename(file_path)
+        node.name_text.setPlainText(file_name)
+        node.link_text.setPlainText(file_path)
+
+        # 메인 윈도우에 파일 뷰어 열기 요청
+        main_window = self.get_main_window()
+        print(f"[DEBUG] 메인 윈도우 찾기: {main_window}")
+        if main_window:
+            print(f"[DEBUG] open_file_viewer 호출 중...")
+            main_window.open_file_viewer(node)
+        else:
+            print(f"[DEBUG] 메인 윈도우를 찾을 수 없음!")
+
+    def get_main_window(self):
+        """메인 윈도우 찾기"""
+        from PySide2.QtWidgets import QApplication
+        for widget in QApplication.topLevelWidgets():
+            if isinstance(widget, FileReferenceAnalyzer):
+                return widget
+        return None
 
     def add_node_at_pos(self, pos):
         """특정 위치에 노드 추가"""
@@ -825,7 +1160,8 @@ class NodeGraphicsView(QGraphicsView):
 
         data = {
             "nodes": [],
-            "arrows": []
+            "arrows": [],
+            "file_annotations": {}
         }
 
         # 노드 정보 수집
@@ -843,6 +1179,15 @@ class NodeGraphicsView(QGraphicsView):
                     "link": item.link_text.toPlainText()
                 }
                 data["nodes"].append(node_data)
+
+                # 파일 연결 정보 저장
+                if item.connected_file:
+                    data["file_annotations"][node_id] = {
+                        "original_path": item.connected_file,
+                        "original_hash": item.original_hash,
+                        "cached_content": item.cached_content,
+                        "annotations": item.file_annotations
+                    }
 
         # 화살표 정보 수집
         for item in self.scene.items():
@@ -880,6 +1225,15 @@ class NodeGraphicsView(QGraphicsView):
             node.link_text.setPlainText(node_data["link"])
             self.scene.addItem(node)
             node_map[node_data["id"]] = node
+
+            # 파일 연결 정보 복원
+            node_id = node_data["id"]
+            if node_id in data.get("file_annotations", {}):
+                file_info = data["file_annotations"][node_id]
+                node.connected_file = file_info.get("original_path", "")
+                node.original_hash = file_info.get("original_hash", "")
+                node.cached_content = file_info.get("cached_content", "")
+                node.file_annotations = file_info.get("annotations", {})
 
         # 화살표 생성
         for arrow_data in data.get("arrows", []):
@@ -1216,6 +1570,14 @@ class FileReferenceAnalyzer(QMainWindow):
         self.is_fullscreen = False # 전체화면 모드 여부
         self.analysis_results = {}  # 분석 결과 저장
         self.analyzed_files = set()  # 이미 분석된 파일들 추적
+
+        # 프로젝트 폴더 설정
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        self.project_folder = os.path.join(script_dir, "node_graphs")
+
+        # 현재 작업 파일 경로 (노드 그래프용)
+        self.current_graph_file = None
+
         self.init_ui()
         
     def init_ui(self):
@@ -1236,9 +1598,9 @@ class FileReferenceAnalyzer(QMainWindow):
         # 탭 위젯 생성
         self.tab_widget = QTabWidget()
 
-        # 첫 번째 탭: 노드 그래프 뷰
-        self.node_view = NodeGraphicsView()
-        self.tab_widget.addTab(self.node_view, "노드 그래프")
+        # 첫 번째 탭: 노드 그래프 뷰 (좌우 분할)
+        node_graph_tab = self.create_node_graph_tab()
+        self.tab_widget.addTab(node_graph_tab, "노드 그래프")
 
         # 두 번째 탭: 파일 참조 분석
         self.analyzer_tab = self.create_analyzer_tab()
@@ -1247,6 +1609,76 @@ class FileReferenceAnalyzer(QMainWindow):
         # 메인 레이아웃에 탭 위젯 추가
         main_layout.addWidget(self.tab_widget)
         central_widget.setLayout(main_layout)
+
+    def create_node_graph_tab(self):
+        """노드 그래프 탭 생성 (좌: 그래프, 우: 파일 뷰어)"""
+        # 수평 스플리터를 탭 위젯으로 직접 사용
+        self.node_graph_splitter = QSplitter(Qt.Horizontal)
+
+        # 좌측: 노드 그래프 뷰
+        self.node_view = NodeGraphicsView()
+        self.node_graph_splitter.addWidget(self.node_view)
+
+        # 우측: 파일 뷰어 영역 (처음에는 안내 메시지)
+        self.node_file_viewer = QWidget()
+        viewer_layout = QVBoxLayout()
+        viewer_layout.setContentsMargins(5, 5, 5, 5)
+
+        default_label = QLabel("노드를 우클릭하여 'Connect File'을 선택하면\n파일 내용이 여기에 표시됩니다.")
+        default_label.setAlignment(Qt.AlignCenter)
+        default_label.setStyleSheet("color: gray; font-size: 14px;")
+        viewer_layout.addWidget(default_label)
+
+        self.node_file_viewer.setLayout(viewer_layout)
+        self.node_graph_splitter.addWidget(self.node_file_viewer)
+
+        # 스플리터 비율 설정 (60:40)
+        self.node_graph_splitter.setSizes([600, 400])
+
+        # 스플리터 핸들 스타일 설정 (더 명확하게)
+        self.node_graph_splitter.setHandleWidth(5)
+        self.node_graph_splitter.setStyleSheet("""
+            QSplitter::handle {
+                background-color: #cccccc;
+            }
+            QSplitter::handle:hover {
+                background-color: #999999;
+            }
+        """)
+
+        return self.node_graph_splitter
+
+    def open_file_viewer(self, node):
+        """파일 뷰어를 우측 패널에 표시"""
+        print(f"[DEBUG] open_file_viewer 호출됨: {node.name_text.toPlainText()}")
+
+        # 노드 그래프 탭으로 전환
+        self.tab_widget.setCurrentIndex(0)
+
+        # 기존 위젯들을 안전하게 제거
+        old_layout = self.node_file_viewer.layout()
+        if old_layout:
+            # 모든 자식 위젯 제거
+            while old_layout.count():
+                item = old_layout.takeAt(0)
+                widget = item.widget()
+                if widget:
+                    widget.hide()
+                    widget.setParent(None)
+
+        # 새 파일 뷰어 생성
+        file_viewer = FileViewerWidget(node, self)
+
+        # 레이아웃이 없으면 새로 생성
+        if not old_layout:
+            new_layout = QVBoxLayout()
+            new_layout.setContentsMargins(5, 5, 5, 5)
+            self.node_file_viewer.setLayout(new_layout)
+            old_layout = new_layout
+
+        # 새 위젯 추가
+        old_layout.addWidget(file_viewer)
+        print(f"[DEBUG] 파일 뷰어 표시 완료")
 
     def create_analyzer_tab(self):
         """파일 참조 분석 탭 생성"""
@@ -2046,12 +2478,45 @@ class FileReferenceAnalyzer(QMainWindow):
             """)
     
     def new_file(self):
-        """새 파일 노드 추가"""
+        """새 노드 그래프 시작 (저장 확인 후 빈 탭)"""
+        from PySide2.QtWidgets import QMessageBox
+
         # 노드 그래프 탭으로 전환
         self.tab_widget.setCurrentIndex(0)
 
-        # 화면 중앙에 노드 추가
-        self.node_view.add_node(0, 0)
+        # 현재 씬에 노드가 있는지 확인
+        has_nodes = False
+        for item in self.node_view.scene.items():
+            if isinstance(item, FileNode):
+                has_nodes = True
+                break
+
+        # 노드가 있으면 저장 여부 확인
+        if has_nodes:
+            reply = QMessageBox.question(
+                self,
+                "저장 확인",
+                "현재 작업 중인 노드 그래프를 저장하시겠습니까?",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel
+            )
+
+            if reply == QMessageBox.Yes:
+                # 저장
+                self.save_current_file()
+            elif reply == QMessageBox.Cancel:
+                # 취소
+                return
+
+        # 기존 노드와 화살표 모두 제거 (빈 탭)
+        for item in list(self.node_view.scene.items()):
+            if isinstance(item, (FileNode, Arrow)):
+                self.node_view.scene.removeItem(item)
+
+        # 현재 파일 경로 초기화
+        self.current_graph_file = None
+
+        # 씬을 중앙으로 이동
+        self.node_view.centerOn(0, 0)
 
     def open_file(self):
         """파일 열기 다이얼로그"""
@@ -2059,15 +2524,18 @@ class FileReferenceAnalyzer(QMainWindow):
         current_tab_index = self.tab_widget.currentIndex()
 
         if current_tab_index == 0:  # 노드 그래프 탭
+            # 프로젝트 폴더를 기본 경로로 사용 (폴더가 없으면 홈 디렉토리)
+            default_path = self.project_folder if os.path.exists(self.project_folder) else os.path.expanduser("~")
+
             file_path, _ = QFileDialog.getOpenFileName(
-                self, "노드 그래프 열기", os.path.expanduser("~"),
+                self, "노드 그래프 열기", default_path,
                 "Node Graph Files (*.ngraph);;JSON Files (*.json);;All Files (*)"
             )
 
             if file_path:
                 try:
                     self.node_view.load_from_file(file_path)
-                    self.current_file_path = file_path
+                    self.current_graph_file = file_path
                     from PySide2.QtWidgets import QMessageBox
                     QMessageBox.information(self, "불러오기 완료", f"노드 그래프를 불러왔습니다:\n{file_path}")
                 except Exception as e:
@@ -2099,15 +2567,15 @@ class FileReferenceAnalyzer(QMainWindow):
         current_tab_index = self.tab_widget.currentIndex()
 
         if current_tab_index == 0:  # 노드 그래프 탭
-            if not self.current_file_path:
+            if not self.current_graph_file:
                 # 파일이 선택되지 않은 경우 Save As 다이얼로그 표시
                 self.save_as_file()
                 return
 
             try:
-                self.node_view.save_to_file(self.current_file_path)
+                self.node_view.save_to_file(self.current_graph_file)
                 from PySide2.QtWidgets import QMessageBox
-                QMessageBox.information(self, "저장 완료", f"노드 그래프가 저장되었습니다:\n{self.current_file_path}")
+                QMessageBox.information(self, "저장 완료", f"노드 그래프가 저장되었습니다:\n{self.current_graph_file}")
 
             except Exception as e:
                 from PySide2.QtWidgets import QMessageBox
@@ -2140,15 +2608,20 @@ class FileReferenceAnalyzer(QMainWindow):
         current_tab_index = self.tab_widget.currentIndex()
 
         if current_tab_index == 0:  # 노드 그래프 탭
+            # 프로젝트 폴더가 없으면 생성
+            if not os.path.exists(self.project_folder):
+                os.makedirs(self.project_folder)
+
+            # 프로젝트 폴더를 기본 경로로 사용
             file_path, _ = QFileDialog.getSaveFileName(
-                self, "노드 그래프 다른 이름으로 저장", os.path.expanduser("~"),
+                self, "노드 그래프 다른 이름으로 저장", self.project_folder,
                 "Node Graph Files (*.ngraph);;JSON Files (*.json);;All Files (*)"
             )
 
             if file_path:
                 try:
                     self.node_view.save_to_file(file_path)
-                    self.current_file_path = file_path
+                    self.current_graph_file = file_path
                     from PySide2.QtWidgets import QMessageBox
                     QMessageBox.information(self, "저장 완료", f"노드 그래프가 저장되었습니다:\n{file_path}")
 
