@@ -10,108 +10,1111 @@ import os
 import re
 import glob
 from pathlib import Path
-from PySide2.QtWidgets import (QApplication, QMainWindow, QVBoxLayout, 
-                               QHBoxLayout, QWidget, QPushButton, QLabel, 
+from PySide2.QtWidgets import (QApplication, QMainWindow, QVBoxLayout,
+                               QHBoxLayout, QWidget, QPushButton, QLabel,
                                QFileDialog, QTreeWidget, QTreeWidgetItem,
-                               QTextEdit, QSplitter, QTabWidget, QGraphicsView, 
-                               QGraphicsScene, QGraphicsEllipseItem, QGraphicsTextItem,
-                               QGraphicsLineItem, QGraphicsItem, QGraphicsRectItem,
-                               QMenu, QAction, QDialog, QScrollArea)
-from PySide2.QtCore import Qt, QPointF, QRectF
-from PySide2.QtGui import QColor, QBrush, QPen, QFont, QPainter, QPainterPath, QWheelEvent
+                               QTextEdit, QSplitter, QPlainTextEdit,
+                               QMenu, QAction, QDialog, QScrollArea, QSizePolicy,
+                               QLineEdit, QMenuBar, QTabWidget)
+from PySide2.QtCore import Qt, QProcess, Signal, QTimer, QRectF, QPointF
+from PySide2.QtGui import QColor, QFont, QTextCursor, QPainter, QPen, QBrush
+from PySide2.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsItem, QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsPathItem
+from PySide2.QtGui import QPainterPath
 
 
-class ZoomableGraphicsView(QGraphicsView):
-    """마우스 기반 확대/축소 및 드래그를 지원하는 그래프 뷰"""
+class Arrow(QGraphicsPathItem):
+    """두 노드를 연결하는 화살표"""
+    def __init__(self, start_node, end_node, label_text="", parent=None):
+        super().__init__(parent)
+        self.start_node = start_node
+        self.end_node = end_node
+        self.label_text = label_text
+
+        # 화살표 스타일
+        self.setZValue(-1)  # 노드 뒤에 그리기
+        pen = QPen(QColor(100, 100, 100), 2)
+        pen.setStyle(Qt.SolidLine)
+        self.setPen(pen)
+
+        # 레이블 텍스트 (배경과 함께)
+        self.label = QGraphicsTextItem(self)
+        self.label.setPlainText(label_text)
+        self.label.setDefaultTextColor(QColor(50, 50, 50))
+        font = self.label.font()
+        font.setPointSize(10)
+        font.setBold(True)
+        self.label.setFont(font)
+
+        # 레이블 배경 추가 (가독성 향상)
+        self.label.setFlag(QGraphicsItem.ItemIgnoresTransformations, False)
+        self.label_bg = QGraphicsRectItem(self)
+        self.label_bg.setBrush(QBrush(QColor(255, 255, 255, 200)))  # 반투명 흰색
+        self.label_bg.setPen(QPen(Qt.NoPen))
+        self.label_bg.setZValue(-0.5)
+
+        # 초기 업데이트
+        self.update_position()
+
+    def update_position(self):
+        """노드 위치에 따라 화살표 업데이트"""
+        import math
+
+        # 시작/끝 노드의 중심점과 경계
+        start_rect = self.start_node.sceneBoundingRect()
+        end_rect = self.end_node.sceneBoundingRect()
+
+        start_center = start_rect.center()
+        end_center = end_rect.center()
+
+        # 방향 계산
+        dx = end_center.x() - start_center.x()
+        dy = end_center.y() - start_center.y()
+
+        if dx == 0 and dy == 0:
+            return
+
+        angle = math.atan2(dy, dx)
+
+        # 시작 노드 경계 지점 계산 (라운드 사각형 고려)
+        start_point = self.get_intersection_point(start_rect, start_center, angle, self.start_node.corner_radius)
+
+        # 끝 노드 경계 지점 계산 (반대 방향)
+        end_point = self.get_intersection_point(end_rect, end_center, angle + math.pi, self.end_node.corner_radius)
+
+        # 화살표 경로 생성
+        path = QPainterPath()
+        path.moveTo(start_point)
+        path.lineTo(end_point)
+
+        self.setPath(path)
+
+        # 레이블을 화살표 중간에 배치
+        mid_x = (start_point.x() + end_point.x()) / 2
+        mid_y = (start_point.y() + end_point.y()) / 2
+
+        # 레이블 크기 고려하여 중앙 정렬
+        label_rect = self.label.boundingRect()
+        label_x = mid_x - label_rect.width() / 2
+        label_y = mid_y - label_rect.height() / 2
+
+        self.label.setPos(label_x, label_y)
+
+        # 레이블 배경 위치 및 크기 설정
+        padding = 3
+        self.label_bg.setRect(
+            label_x - padding,
+            label_y - padding,
+            label_rect.width() + padding * 2,
+            label_rect.height() + padding * 2
+        )
+
+        # 화살표 전체를 다시 그리도록 강제 (잔상 제거)
+        self.prepareGeometryChange()
+        self.update()
+
+    def get_intersection_point(self, rect, center, angle, corner_radius):
+        """사각형 경계와 각도의 교점 계산"""
+        import math
+
+        # 방향 벡터
+        dx = math.cos(angle)
+        dy = math.sin(angle)
+
+        # 사각형의 반 너비/높이
+        half_width = rect.width() / 2
+        half_height = rect.height() / 2
+
+        # 교점 계산 (사각형 경계)
+        # 수평 방향이 더 크면 좌우 경계, 수직 방향이 더 크면 상하 경계
+        if abs(dx) > 0.001:
+            # 좌/우 경계와의 교점
+            if dx > 0:  # 오른쪽
+                x = center.x() + half_width
+            else:  # 왼쪽
+                x = center.x() - half_width
+            y = center.y() + (x - center.x()) * dy / dx
+
+            # y가 범위를 벗어나면 상/하 경계 사용
+            if abs(y - center.y()) > half_height:
+                if dy > 0:  # 아래
+                    y = center.y() + half_height
+                else:  # 위
+                    y = center.y() - half_height
+                x = center.x() + (y - center.y()) * dx / dy
+        else:
+            # 수직선
+            x = center.x()
+            if dy > 0:
+                y = center.y() + half_height
+            else:
+                y = center.y() - half_height
+
+        return QPointF(x, y)
+
+    def boundingRect(self):
+        """화살표의 경계 사각형 (화살촉 포함)"""
+        # 기본 경로의 경계 + 여유 공간
+        path_rect = super().boundingRect()
+
+        # 화살촉 크기를 고려하여 여유 공간 추가
+        margin = 20
+        return path_rect.adjusted(-margin, -margin, margin, margin)
+
+    def paint(self, painter, option, widget):
+        """화살표 그리기 (화살촉 포함)"""
+        super().paint(painter, option, widget)
+
+        # 화살촉 그리기
+        import math
+
+        start_rect = self.start_node.sceneBoundingRect()
+        end_rect = self.end_node.sceneBoundingRect()
+
+        start_center = start_rect.center()
+        end_center = end_rect.center()
+
+        # 방향 계산
+        dx = end_center.x() - start_center.x()
+        dy = end_center.y() - start_center.y()
+
+        if dx == 0 and dy == 0:
+            return
+
+        angle = math.atan2(dy, dx)
+
+        # 끝 노드 경계 지점 계산
+        end_point = self.get_intersection_point(end_rect, end_center, angle + math.pi, self.end_node.corner_radius)
+
+        # 화살촉 크기 축소
+        arrow_size = 10
+
+        # 화살촉 좌표 (끝 노드 경계에서 시작)
+        arrow_p1 = QPointF(
+            end_point.x() - arrow_size * math.cos(angle - math.pi / 6),
+            end_point.y() - arrow_size * math.sin(angle - math.pi / 6)
+        )
+        arrow_p2 = QPointF(
+            end_point.x() - arrow_size * math.cos(angle + math.pi / 6),
+            end_point.y() - arrow_size * math.sin(angle + math.pi / 6)
+        )
+
+        # 화살촉 그리기
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(QBrush(QColor(100, 100, 100)))
+        painter.setPen(QPen(QColor(100, 100, 100), 1))
+        painter.drawPolygon([end_point, arrow_p1, arrow_p2])
+
+
+class EditableTextItem(QGraphicsTextItem):
+    """편집 가능한 텍스트 아이템 (포커스 유지 개선)"""
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setDragMode(QGraphicsView.RubberBandDrag)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setRenderHint(QPainter.Antialiasing)
-        
-        # 확대/축소 비율 제한
-        self.min_scale = 0.1
-        self.max_scale = 5.0
-        
-        # 마우스 드래그를 위한 변수들
-        self.last_mouse_pos = None
-        self.is_dragging = False
-    
-    def wheelEvent(self, event):
-        """마우스 휠 확대/축소 처리"""
-        # 각도 델타로 확대/축소 방향 확인
-        angle_delta = event.angleDelta().y()
-        
-        if angle_delta != 0:
-            # 마우스 휠: 위로 굴리면 확대, 아래로 굴리면 축소
-            if angle_delta > 0:
-                scale_factor = 1.15  # 확대
+        # 기본은 편집 가능하게 설정 (이전 방식으로 복원)
+        self.setTextInteractionFlags(Qt.TextEditorInteraction)
+        self.default_text = ""
+        self.is_name_field = True
+        self.is_editing = False  # 편집 중인지 추적
+        # 포커스를 잃지 않도록 설정
+        self.setFlag(QGraphicsItem.ItemIsFocusable, True)
+
+        # 텍스트 변경 시 부모 노드에게 알림
+        self.document().contentsChanged.connect(self.on_text_changed)
+
+    def on_text_changed(self):
+        """텍스트가 변경되면 부모 노드의 크기 업데이트"""
+        if self.is_name_field and isinstance(self.parentItem(), FileNode):
+            self.parentItem().update_node_size()
+
+    def focusInEvent(self, event):
+        """포커스를 얻을 때 편집 모드 시작"""
+        self.is_editing = True
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        """포커스를 잃을 때 빈 텍스트 방지 및 편집 모드 종료"""
+        self.is_editing = False
+        text = self.toPlainText().strip()
+        if not text:
+            # 빈 텍스트면 기본값 설정
+            if self.is_name_field:
+                self.setPlainText("새 노드")
             else:
-                scale_factor = 1.0 / 1.15  # 축소
-            
-            # 현재 변환 행렬 확인
-            current_scale = self.transform().m11()
-            new_scale = current_scale * scale_factor
-            
-            # 확대/축소 비율 제한
-            if self.min_scale <= new_scale <= self.max_scale:
-                self.scale(scale_factor, scale_factor)
+                self.setPlainText("링크 없음")
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        """키 입력 이벤트 - 포커스 유지"""
+        # 엔터 키를 누르면 편집 종료 (줄바꿈 방지)
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.clearFocus()
+            # view에 포커스를 주어 재편집 방지
+            if self.scene() and self.scene().views():
+                self.scene().views()[0].setFocus()
+            event.accept()
+            return
+
+        # 30자 제한 (이름 필드인 경우만)
+        if self.is_name_field:
+            current_text = self.toPlainText()
+            if len(current_text) >= 30 and event.text() and not event.key() in (Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
+                event.ignore()
+                return
+
+        # 백스페이스나 Delete로 모든 텍스트를 지울 때도 포커스 유지
+        super().keyPressEvent(event)
+
+        # 텍스트가 완전히 비어있어도 커서를 유지
+        if not self.toPlainText():
+            cursor = self.textCursor()
+            cursor.setPosition(0)
+            self.setTextCursor(cursor)
+
+
+class FileNode(QGraphicsItem):
+    """드래그 가능한 파일 노드"""
+    def __init__(self, x=0, y=0):
+        super().__init__()
+        self.setFlag(QGraphicsItem.ItemIsMovable)
+        self.setFlag(QGraphicsItem.ItemIsSelectable)
+        self.setFlag(QGraphicsItem.ItemSendsGeometryChanges)
+
+        # 노드 크기
+        self.width = 200
+        self.height = 120
+        self.corner_radius = 15
+
+        # 연결된 화살표들
+        self.arrows = []
+
+        # 위치 설정
+        self.setPos(x, y)
+
+        # 이름 텍스트 (개선된 EditableTextItem 사용)
+        self.name_text = EditableTextItem(self)
+        self.name_text.is_name_field = True
+        self.name_text.setPlainText("새 노드")
+        self.name_text.setPos(10, 10)
+        self.name_text.setDefaultTextColor(QColor(0, 0, 0))
+        font = self.name_text.font()
+        font.setPointSize(12)
+        font.setBold(True)
+        self.name_text.setFont(font)
+
+        # 텍스트 크기는 화면 축소/확대에 따라 변경되도록 함
+        self.name_text.setFlag(QGraphicsItem.ItemIsFocusable, True)
+        self.name_text.setTextWidth(180)  # 노드 너비에 맞춰 텍스트 줄바꿈
+
+        # 링크 텍스트 (하단, 개선된 EditableTextItem 사용)
+        self.link_text = EditableTextItem(self)
+        self.link_text.is_name_field = False
+        self.link_text.setPlainText("링크 없음")
+        self.link_text.setPos(10, self.height - 35)
+        self.link_text.setDefaultTextColor(QColor(100, 100, 255))
+        link_font = self.link_text.font()
+        link_font.setPointSize(9)
+        self.link_text.setFont(link_font)
+
+        # 링크 텍스트도 화면 축소/확대에 따라 변경
+        self.link_text.setFlag(QGraphicsItem.ItemIsFocusable, True)
+        self.link_text.setTextWidth(180)
+
+    def update_node_size(self):
+        """텍스트 너비에 맞춰 노드 크기 조정 - 이제는 사용하지 않음"""
+        # 텍스트 너비가 고정되어 있으므로 노드 크기는 변경하지 않음
+        pass
+
+    def boundingRect(self):
+        """노드의 경계 사각형"""
+        return QRectF(0, 0, self.width, self.height)
+
+    def paint(self, painter, option, widget):
+        """노드 그리기"""
+        # 선택 여부에 따라 색상 변경
+        if self.isSelected():
+            painter.setBrush(QBrush(QColor(220, 240, 255)))
+            painter.setPen(QPen(QColor(0, 120, 215), 2))
         else:
-            # 일반 스크롤
-            super().wheelEvent(event)
-    
+            painter.setBrush(QBrush(QColor(255, 255, 255)))
+            painter.setPen(QPen(QColor(150, 150, 150), 1))
+
+        # 라운드 사각형 그리기
+        painter.drawRoundedRect(0, 0, self.width, self.height,
+                               self.corner_radius, self.corner_radius)
+
+    def itemChange(self, change, value):
+        """아이템 변경 이벤트 (이동 시 화살표 업데이트)"""
+        if change == QGraphicsItem.ItemPositionHasChanged:
+            # 연결된 모든 화살표 업데이트
+            for arrow in self.arrows:
+                arrow.update_position()
+
+        return super().itemChange(change, value)
+
+    def add_arrow(self, arrow):
+        """화살표 추가"""
+        self.arrows.append(arrow)
+
+    def remove_arrow(self, arrow):
+        """화살표 제거"""
+        if arrow in self.arrows:
+            self.arrows.remove(arrow)
+
+
+class NodeGraphicsView(QGraphicsView):
+    """노드를 표시하는 GraphicsView (확대/축소 지원)"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        # Scene 설정 - 초기 크기를 작게 설정하되, 동적으로 확장 가능하게
+        self.scene = QGraphicsScene(self)
+        # 초기 Scene 크기
+        self.min_scene_size = 1000
+        self.scene.setSceneRect(-500, -500, self.min_scene_size, self.min_scene_size)
+        self.setScene(self.scene)
+
+        # View 설정
+        self.setRenderHint(QPainter.Antialiasing)
+        self.setDragMode(QGraphicsView.NoDrag)  # 기본은 드래그 없음
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+
+        # 키보드 포커스 활성화
+        self.setFocusPolicy(Qt.StrongFocus)
+
+        # 배경 색상
+        self.setBackgroundBrush(QBrush(QColor(245, 245, 245)))
+
+        # 확대/축소 레벨
+        self.zoom_level = 1.0
+
+        # 패닝 관련 변수
+        self.panning = False
+        self.pan_start_pos = None
+
+        # 화살표 생성 모드
+        self.arrow_mode = None  # None, 'import', 'reference', 'evaluation'
+        self.arrow_start_node = None
+        self.temp_line = None
+
+        # 초기 뷰를 중앙으로 설정
+        self.centerOn(0, 0)
+
     def mousePressEvent(self, event):
-        """마우스 누르기 이벤트"""
-        if event.button() == Qt.LeftButton:
-            self.last_mouse_pos = event.pos()
-            self.is_dragging = True
-            self.setDragMode(QGraphicsView.NoDrag)  # 기본 드래그 모드 비활성화
+        """마우스 클릭 이벤트"""
+        # 우클릭: 컨텍스트 메뉴
+        if event.button() == Qt.RightButton:
+            self.show_context_menu(event.pos())
+            event.accept()
+            return
+
+        # 화살표 생성 모드에서 왼쪽 클릭 (목표 노드 선택)
+        if self.arrow_mode and self.arrow_start_node and event.button() == Qt.LeftButton:
+            item = self.itemAt(event.pos())
+
+            # 아이템이 노드인지 확인
+            end_node = None
+            if isinstance(item, FileNode):
+                end_node = item
+            elif item and hasattr(item, 'parentItem') and isinstance(item.parentItem(), FileNode):
+                end_node = item.parentItem()
+
+            if end_node:
+                # 시작 노드와 다른 노드인지 확인
+                if end_node != self.arrow_start_node:
+                    # 화살표 생성
+                    arrow = Arrow(self.arrow_start_node, end_node, self.arrow_mode)
+                    self.scene.addItem(arrow)
+
+                    # 노드에 화살표 등록
+                    self.arrow_start_node.add_arrow(arrow)
+                    end_node.add_arrow(arrow)
+
+            # 임시 라인 제거 및 모드 종료
+            if self.temp_line:
+                self.scene.removeItem(self.temp_line)
+                self.temp_line = None
+            self.arrow_start_node = None
+            self.arrow_mode = None
+            event.accept()
+            return
+
+        # 마우스 가운데 버튼 또는 Option(Alt) + 왼쪽 버튼으로 패닝
+        if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and event.modifiers() == Qt.AltModifier):
+            self.panning = True
+            self.pan_start_pos = event.pos()
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
         else:
             super().mousePressEvent(event)
-    
+            # 노드 선택 후 view에 포커스를 다시 줌 (F 키 포커싱이 작동하도록)
+            self.setFocus(Qt.MouseFocusReason)
+
     def mouseMoveEvent(self, event):
-        """마우스 움직임 이벤트"""
-        if self.is_dragging and self.last_mouse_pos is not None:
-            # 이동량 계산
-            delta = event.pos() - self.last_mouse_pos
-            
-            # 스크롤바를 통한 화면 이동
-            h_scroll = self.horizontalScrollBar()
-            v_scroll = self.verticalScrollBar()
-            
-            h_scroll.setValue(h_scroll.value() - delta.x())
-            v_scroll.setValue(v_scroll.value() - delta.y())
-            
-            self.last_mouse_pos = event.pos()
+        """마우스 이동 이벤트"""
+        # 화살표 생성 중 임시 라인 업데이트
+        if self.arrow_mode and self.temp_line and self.arrow_start_node:
+            start_center = self.arrow_start_node.sceneBoundingRect().center()
+            end_pos = self.mapToScene(event.pos())
+            self.temp_line.setLine(start_center.x(), start_center.y(), end_pos.x(), end_pos.y())
+            event.accept()
+            return
+
+        if self.panning and self.pan_start_pos:
+            # 패닝 처리
+            delta = event.pos() - self.pan_start_pos
+            self.pan_start_pos = event.pos()
+
+            # 스크롤바 이동
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
+
+            # Scene 크기 동적 확장
+            self.expand_scene_if_needed()
+
+            event.accept()
         else:
             super().mouseMoveEvent(event)
-    
+
     def mouseReleaseEvent(self, event):
-        """마우스 놓기 이벤트"""
-        if event.button() == Qt.LeftButton:
-            self.is_dragging = False
-            self.last_mouse_pos = None
-            self.setDragMode(QGraphicsView.RubberBandDrag)  # 기본 드래그 모드 복원
+        """마우스 릴리즈 이벤트"""
+        if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and self.panning):
+            self.panning = False
+            self.pan_start_pos = None
+            self.setCursor(Qt.ArrowCursor)
+            event.accept()
         else:
             super().mouseReleaseEvent(event)
-    
-    def zoom_in(self):
-        """확대"""
-        current_scale = self.transform().m11()
-        if current_scale < self.max_scale:
-            self.scale(1.25, 1.25)
-    
-    def zoom_out(self):
-        """축소"""
-        current_scale = self.transform().m11()
-        if current_scale > self.min_scale:
-            self.scale(0.8, 0.8)
-    
-    def reset_zoom(self):
-        """전체 보기"""
-        if self.scene():
-            self.fitInView(self.scene().sceneRect(), Qt.KeepAspectRatio)
 
+    def wheelEvent(self, event):
+        """마우스 휠 이벤트"""
+        from PySide2.QtCore import Qt as QtCore
+
+        modifiers = event.modifiers()
+
+        # 핀치 제스처 감지 (macOS에서 두 손가락 거리 변화)
+        # phase를 통해 핀치 제스처인지 확인
+        if hasattr(event, 'phase'):
+            phase = event.phase()
+            # ScrollUpdate 또는 ScrollEnd 상태이고 pixelDelta가 0이면 핀치일 가능성
+            if event.pixelDelta().y() == 0 and event.pixelDelta().x() == 0:
+                # angleDelta의 변화량으로 줌 처리
+                if abs(event.angleDelta().y()) > 0:
+                    zoom_factor = 1.0 + (event.angleDelta().y() / 1200.0)
+
+                    new_zoom = self.zoom_level * zoom_factor
+
+                    # 줌 레벨 제한 (0.1 ~ 3.0)
+                    if new_zoom < 0.1:
+                        new_zoom = 0.1
+                        zoom_factor = new_zoom / self.zoom_level
+                    elif new_zoom > 3.0:
+                        new_zoom = 3.0
+                        zoom_factor = new_zoom / self.zoom_level
+
+                    self.zoom_level = new_zoom
+                    self.scale(zoom_factor, zoom_factor)
+                    event.accept()
+                    return
+
+        # Ctrl 키를 누른 상태: 확대/축소
+        if modifiers == Qt.ControlModifier:
+            zoom_in_factor = 1.15
+            zoom_out_factor = 1 / zoom_in_factor
+
+            if event.angleDelta().y() > 0:
+                zoom_factor = zoom_in_factor
+                self.zoom_level *= zoom_factor
+            else:
+                zoom_factor = zoom_out_factor
+                self.zoom_level *= zoom_factor
+
+            # 줌 레벨 제한 (0.1 ~ 3.0)
+            if self.zoom_level < 0.1:
+                self.zoom_level = 0.1
+                return
+            elif self.zoom_level > 3.0:
+                self.zoom_level = 3.0
+                return
+
+            self.scale(zoom_factor, zoom_factor)
+            event.accept()
+
+        # Shift 키를 누른 상태: 수평 스크롤
+        elif modifiers == Qt.ShiftModifier:
+            self.horizontalScrollBar().setValue(
+                self.horizontalScrollBar().value() - event.angleDelta().y()
+            )
+            event.accept()
+
+        # 기본: 수직 스크롤 (두 손가락 스와이프)
+        else:
+            # 수평 이동
+            if event.angleDelta().x() != 0:
+                self.horizontalScrollBar().setValue(
+                    self.horizontalScrollBar().value() - event.angleDelta().x()
+                )
+            # 수직 이동
+            if event.angleDelta().y() != 0:
+                self.verticalScrollBar().setValue(
+                    self.verticalScrollBar().value() - event.angleDelta().y()
+                )
+
+            # Scene 크기 동적 확장
+            self.expand_scene_if_needed()
+
+            event.accept()
+
+    def event(self, event):
+        """Native 제스처 이벤트 처리"""
+        from PySide2.QtCore import QEvent
+
+        # macOS Native Magnification 이벤트
+        if event.type() == QEvent.NativeGesture:
+            if hasattr(event, 'gestureType'):
+                # Magnification 제스처 (핀치 줌)
+                gesture_type = event.gestureType()
+
+                # Qt.ZoomNativeGesture 또는 값 3
+                if gesture_type == 3 or (hasattr(Qt, 'ZoomNativeGesture') and gesture_type == Qt.ZoomNativeGesture):
+                    if hasattr(event, 'value'):
+                        # value는 확대/축소 비율 (-1.0 ~ 1.0)
+                        zoom_delta = event.value()
+
+                        # 줌 팩터 계산 (감도 조절)
+                        zoom_factor = 1.0 + (zoom_delta * 2.0)
+
+                        new_zoom = self.zoom_level * zoom_factor
+
+                        # 줌 레벨 제한
+                        if new_zoom < 0.1:
+                            new_zoom = 0.1
+                            zoom_factor = new_zoom / self.zoom_level
+                        elif new_zoom > 3.0:
+                            new_zoom = 3.0
+                            zoom_factor = new_zoom / self.zoom_level
+
+                        self.zoom_level = new_zoom
+                        self.scale(zoom_factor, zoom_factor)
+
+                        return True
+
+        return super().event(event)
+
+    def expand_scene_if_needed(self):
+        """현재 뷰 위치에 따라 Scene 크기를 동적으로 확장"""
+        # 현재 뷰의 가시 영역을 Scene 좌표로 가져오기
+        visible_rect = self.mapToScene(self.viewport().rect()).boundingRect()
+
+        # 현재 Scene 크기
+        scene_rect = self.scene.sceneRect()
+
+        # 확장이 필요한지 확인 (여유 공간 200px)
+        margin = 200
+        need_expand = False
+
+        new_left = scene_rect.left()
+        new_top = scene_rect.top()
+        new_right = scene_rect.right()
+        new_bottom = scene_rect.bottom()
+
+        # 왼쪽 확장
+        if visible_rect.left() < scene_rect.left() + margin:
+            new_left = visible_rect.left() - 500
+            need_expand = True
+
+        # 오른쪽 확장
+        if visible_rect.right() > scene_rect.right() - margin:
+            new_right = visible_rect.right() + 500
+            need_expand = True
+
+        # 위쪽 확장
+        if visible_rect.top() < scene_rect.top() + margin:
+            new_top = visible_rect.top() - 500
+            need_expand = True
+
+        # 아래쪽 확장
+        if visible_rect.bottom() > scene_rect.bottom() - margin:
+            new_bottom = visible_rect.bottom() + 500
+            need_expand = True
+
+        # Scene 크기 업데이트
+        if need_expand:
+            self.scene.setSceneRect(
+                new_left,
+                new_top,
+                new_right - new_left,
+                new_bottom - new_top
+            )
+
+    def keyPressEvent(self, event):
+        """키보드 이벤트 처리"""
+        # Escape 키: 화살표 생성 모드 취소
+        if event.key() == Qt.Key_Escape:
+            if self.arrow_mode:
+                # 임시 라인 제거 및 모드 종료
+                if self.temp_line:
+                    self.scene.removeItem(self.temp_line)
+                    self.temp_line = None
+                self.arrow_start_node = None
+                self.arrow_mode = None
+                event.accept()
+                return
+
+        # F 키 확인: 소문자 'f' 또는 Qt.Key_F (70)
+        is_f_key = (event.key() == Qt.Key_F) or (event.text().lower() == 'f')
+
+        # 수정자 키가 없는지 확인 (Shift는 허용)
+        modifiers = int(event.modifiers())
+        no_modifier = (modifiers == int(Qt.NoModifier)) or (modifiers == int(Qt.ShiftModifier))
+
+        if is_f_key and no_modifier:
+            # 텍스트 편집 중인지 확인
+            focus_item = self.scene.focusItem()
+            if isinstance(focus_item, EditableTextItem) and focus_item.is_editing:
+                # 텍스트 편집 중이면 일반 키 입력으로 처리
+                super().keyPressEvent(event)
+                return
+
+            # 선택된 노드가 있으면 포커싱
+            selected_items = self.scene.selectedItems()
+            if selected_items:
+                # FileNode인 경우만 포커스
+                node = None
+                for item in selected_items:
+                    if isinstance(item, FileNode):
+                        node = item
+                        break
+                    elif hasattr(item, 'parentItem') and isinstance(item.parentItem(), FileNode):
+                        node = item.parentItem()
+                        break
+
+                if node:
+                    self.focus_on_node(node)
+                    event.accept()
+                    return
+
+        super().keyPressEvent(event)
+
+    def focus_on_node(self, node):
+        """선택된 노드를 화면 중앙에 50% 크기로 포커스"""
+        if not node:
+            return
+
+        # 노드의 경계 사각형 가져오기
+        node_rect = node.sceneBoundingRect()
+
+        # 뷰의 크기
+        view_rect = self.viewport().rect()
+
+        # 노드가 뷰의 50% 크기가 되도록 줌 레벨 계산
+        target_ratio = 0.5
+
+        # 가로/세로 비율 중 작은 값 사용
+        width_ratio = (view_rect.width() * target_ratio) / node_rect.width()
+        height_ratio = (view_rect.height() * target_ratio) / node_rect.height()
+        target_zoom = min(width_ratio, height_ratio)
+
+        # 현재 줌 레벨과 비교하여 스케일 팩터 계산
+        scale_factor = target_zoom / self.zoom_level
+
+        # 줌 레벨 제한 확인
+        new_zoom = self.zoom_level * scale_factor
+        if new_zoom < 0.1:
+            scale_factor = 0.1 / self.zoom_level
+            new_zoom = 0.1
+        elif new_zoom > 3.0:
+            scale_factor = 3.0 / self.zoom_level
+            new_zoom = 3.0
+
+        # 줌 적용
+        self.zoom_level = new_zoom
+        self.scale(scale_factor, scale_factor)
+
+        # 노드 중앙으로 이동
+        self.centerOn(node_rect.center())
+
+    def add_node(self, x=0, y=0):
+        """새 노드 추가"""
+        # 노드를 현재 뷰의 중앙에 생성
+        if x == 0 and y == 0:
+            # 뷰의 중앙 좌표를 Scene 좌표로 변환
+            center_point = self.mapToScene(self.viewport().rect().center())
+            x = center_point.x() - 100  # 노드 너비의 절반만큼 왼쪽으로
+            y = center_point.y() - 60   # 노드 높이의 절반만큼 위로
+
+        node = FileNode(x, y)
+        self.scene.addItem(node)
+
+        # 노드를 선택 상태로 설정
+        node.setSelected(True)
+
+        return node
+
+    def show_context_menu(self, pos):
+        """컨텍스트 메뉴 표시"""
+        item = self.itemAt(pos)
+
+        # 노드 위에서 우클릭
+        if isinstance(item, FileNode) or (hasattr(item, 'parentItem') and isinstance(item.parentItem(), FileNode)):
+            node = item if isinstance(item, FileNode) else item.parentItem()
+            self.show_node_context_menu(pos, node)
+        # 빈 공간에서 우클릭
+        else:
+            self.show_view_context_menu(pos)
+
+    def show_view_context_menu(self, pos):
+        """그래픽뷰 컨텍스트 메뉴 (빈 공간)"""
+        menu = QMenu()
+
+        add_file_action = QAction("Add File", menu)
+        add_file_action.triggered.connect(lambda: self.add_node_at_pos(pos))
+        menu.addAction(add_file_action)
+
+        # 메뉴 표시
+        menu.exec_(self.mapToGlobal(pos))
+
+    def show_node_context_menu(self, pos, node):
+        """노드 컨텍스트 메뉴"""
+        menu = QMenu()
+
+        import_action = QAction("Import", menu)
+        import_action.triggered.connect(lambda: self.start_arrow_mode('import', node))
+        menu.addAction(import_action)
+
+        reference_action = QAction("Reference", menu)
+        reference_action.triggered.connect(lambda: self.start_arrow_mode('reference', node))
+        menu.addAction(reference_action)
+
+        evaluation_action = QAction("Evaluation", menu)
+        evaluation_action.triggered.connect(lambda: self.start_arrow_mode('evaluation', node))
+        menu.addAction(evaluation_action)
+
+        # 메뉴 표시
+        menu.exec_(self.mapToGlobal(pos))
+
+    def add_node_at_pos(self, pos):
+        """특정 위치에 노드 추가"""
+        scene_pos = self.mapToScene(pos)
+        node = FileNode(scene_pos.x() - 100, scene_pos.y() - 60)
+        self.scene.addItem(node)
+        node.setSelected(True)
+
+    def start_arrow_mode(self, mode, node):
+        """화살표 생성 모드 시작"""
+        self.arrow_mode = mode
+        self.arrow_start_node = node
+        # 커서는 기본 화살표 그대로 유지
+
+        # 임시 라인 생성 (노드 중심에서 시작)
+        start_center = node.sceneBoundingRect().center()
+        self.temp_line = QGraphicsLineItem()
+        self.temp_line.setPen(QPen(QColor(100, 100, 100), 2, Qt.DashLine))
+        self.temp_line.setLine(start_center.x(), start_center.y(), start_center.x(), start_center.y())
+
+        # 임시 라인이 마우스 이벤트를 받지 않도록 설정
+        self.temp_line.setFlag(QGraphicsItem.ItemIsSelectable, False)
+        self.temp_line.setAcceptedMouseButtons(Qt.NoButton)
+
+        # Z-order를 낮게 설정 (노드 아래)
+        self.temp_line.setZValue(-10)
+
+        self.scene.addItem(self.temp_line)
+
+    def save_to_file(self, file_path):
+        """노드 그래프를 JSON 파일로 저장"""
+        import json
+
+        data = {
+            "nodes": [],
+            "arrows": []
+        }
+
+        # 노드 정보 수집
+        node_id_map = {}  # 노드 객체 -> ID 매핑
+        for i, item in enumerate(self.scene.items()):
+            if isinstance(item, FileNode):
+                node_id = f"node_{i}"
+                node_id_map[item] = node_id
+
+                node_data = {
+                    "id": node_id,
+                    "x": item.pos().x(),
+                    "y": item.pos().y(),
+                    "name": item.name_text.toPlainText(),
+                    "link": item.link_text.toPlainText()
+                }
+                data["nodes"].append(node_data)
+
+        # 화살표 정보 수집
+        for item in self.scene.items():
+            if isinstance(item, Arrow):
+                if item.start_node in node_id_map and item.end_node in node_id_map:
+                    arrow_data = {
+                        "start": node_id_map[item.start_node],
+                        "end": node_id_map[item.end_node],
+                        "label": item.label.toPlainText()
+                    }
+                    data["arrows"].append(arrow_data)
+
+        # JSON 파일로 저장
+        with open(file_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+    def load_from_file(self, file_path):
+        """JSON 파일에서 노드 그래프를 불러오기"""
+        import json
+
+        # 기존 노드와 화살표 제거
+        for item in self.scene.items():
+            if isinstance(item, (FileNode, Arrow)):
+                self.scene.removeItem(item)
+
+        # JSON 파일 읽기
+        with open(file_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+
+        # 노드 생성
+        node_map = {}  # ID -> 노드 객체 매핑
+        for node_data in data.get("nodes", []):
+            node = FileNode(node_data["x"], node_data["y"])
+            node.name_text.setPlainText(node_data["name"])
+            node.link_text.setPlainText(node_data["link"])
+            self.scene.addItem(node)
+            node_map[node_data["id"]] = node
+
+        # 화살표 생성
+        for arrow_data in data.get("arrows", []):
+            start_node = node_map.get(arrow_data["start"])
+            end_node = node_map.get(arrow_data["end"])
+            if start_node and end_node:
+                arrow = Arrow(start_node, end_node, arrow_data["label"])
+                self.scene.addItem(arrow)
+                start_node.add_arrow(arrow)
+                end_node.add_arrow(arrow)
+
+
+class TerminalWidget(QPlainTextEdit):
+    """간단한 명령 실행 터미널"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.current_command = ""
+        self.interactive_mode = None  # None, 'python', 'node' 등
+        self.interactive_process = None
+        self.init_ui()
+        self.show_prompt()
+    
+    def init_ui(self):
+        """UI 초기화"""
+        self.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #1e1e1e;
+                color: #ffffff;
+                font-family: 'Monaco', 'Consolas', 'Courier New', monospace;
+                font-size: 13px;
+                border: 1px solid #444;
+                selection-background-color: #444;
+            }
+        """)
+        self.setReadOnly(False)
+    
+    def show_prompt(self):
+        """프롬프트 표시"""
+        import os
+        if self.interactive_mode == 'python':
+            prompt = ">>> "
+        elif self.interactive_mode:
+            prompt = f"{self.interactive_mode}> "
+        else:
+            current_dir = os.path.basename(os.getcwd())
+            prompt = f"{current_dir} % "
+        
+        self.insertPlainText(prompt)
+        self.prompt_pos = self.textCursor().position()
+    
+    def keyPressEvent(self, event):
+        """키 입력 처리"""
+        key = event.key()
+        text = event.text()
+        
+        if key == Qt.Key_Return or key == Qt.Key_Enter:
+            # 현재 줄에서 명령 추출
+            cursor = self.textCursor()
+            cursor.movePosition(QTextCursor.End)
+            self.setTextCursor(cursor)
+            
+            # 프롬프트 이후의 텍스트를 명령으로 추출
+            full_text = self.toPlainText()
+            lines = full_text.split('\n')
+            last_line = lines[-1]
+            
+            if ' % ' in last_line:
+                command = last_line.split(' % ', 1)[1].strip()
+            else:
+                command = last_line.strip()
+            
+            self.insertPlainText('\n')
+            
+            if command:
+                if self.interactive_mode:
+                    self.handle_interactive_command(command)
+                else:
+                    self.execute_command(command)
+            else:
+                self.show_prompt()
+                
+        elif key == Qt.Key_Backspace:
+            # 프롬프트 이전으로는 백스페이스 불가
+            cursor = self.textCursor()
+            if hasattr(self, 'prompt_pos') and cursor.position() > self.prompt_pos:
+                super().keyPressEvent(event)
+        elif text and text.isprintable():
+            super().keyPressEvent(event)
+    
+    def execute_command(self, command):
+        """명령 실행"""
+        import subprocess
+        import os
+        
+        try:
+            # cd 명령 특별 처리
+            if command.startswith('cd '):
+                path = command[3:].strip()
+                if path == '~':
+                    path = os.path.expanduser('~')
+                elif not os.path.isabs(path):
+                    path = os.path.join(os.getcwd(), path)
+                
+                if os.path.exists(path) and os.path.isdir(path):
+                    os.chdir(path)
+                    self.insertPlainText(f"Changed to: {os.getcwd()}\n")
+                else:
+                    self.insertPlainText(f"cd: {path}: No such file or directory\n")
+            # 파이썬 인터랙티브 세션 시작
+            elif command in ['python', 'python3']:
+                self.start_interactive_session('python')
+                return
+            # 다른 인터랙티브 프로그램들
+            elif command in ['node', 'nodejs']:
+                self.start_interactive_session('node')
+                return
+            elif command in ['irb']:
+                self.start_interactive_session('ruby')
+                return
+            else:
+                # 다른 명령들 실행
+                result = subprocess.run(
+                    command, 
+                    shell=True, 
+                    capture_output=True, 
+                    text=True, 
+                    cwd=os.getcwd()
+                )
+                
+                if result.stdout:
+                    self.insertPlainText(result.stdout)
+                if result.stderr:
+                    self.insertPlainText(result.stderr)
+                    
+        except Exception as e:
+            self.insertPlainText(f"Error: {str(e)}\n")
+        
+        self.show_prompt()
+    
+    def start_interactive_session(self, mode):
+        """인터랙티브 세션 시작"""
+        import subprocess
+        
+        # 기존 프로세스가 있으면 종료
+        if self.interactive_process:
+            self.interactive_process.terminate()
+            self.interactive_process = None
+        
+        self.interactive_mode = mode
+        
+        try:
+            # 인터랙티브 프로세스 시작
+            if mode == 'python':
+                self.interactive_process = subprocess.Popen(
+                    ['python3', '-i'],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1
+                )
+                self.insertPlainText(f"Python {subprocess.check_output(['python3', '--version']).decode().strip()} on darwin\\n")
+                self.insertPlainText('Type \"help\", \"copyright\", \"credits\" or \"license\" for more information.\\n')
+            elif mode == 'node':
+                self.interactive_process = subprocess.Popen(
+                    ['node'],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1
+                )
+                self.insertPlainText("Node.js interactive session started\\n")
+                
+        except Exception as e:
+            self.insertPlainText(f"Failed to start {mode}: {str(e)}\\n")
+            self.interactive_mode = None
+            self.interactive_process = None
+        
+        self.show_prompt()
+    
+    def handle_interactive_command(self, command):
+        """인터랙티브 모드에서 명령 처리"""
+        if command in ['exit', 'quit', 'exit()']:
+            self.exit_interactive_session()
+            return
+            
+        if not self.interactive_process:
+            self.insertPlainText("Interactive session not running\\n")
+            self.exit_interactive_session()
+            return
+        
+        try:
+            # 명령을 프로세스에 전송
+            self.interactive_process.stdin.write(command + '\\n')
+            self.interactive_process.stdin.flush()
+            
+            # 간단한 출력 처리
+            import time
+            time.sleep(0.1)  # 짧은 대기
+            
+            # 프로세스가 살아있는지 확인
+            if self.interactive_process.poll() is None:
+                # 결과가 있을 경우에만 출력
+                try:
+                    output = self.interactive_process.stdout.readline()
+                    while output:
+                        self.insertPlainText(output)
+                        output = self.interactive_process.stdout.readline()
+                except:
+                    pass
+                    
+        except Exception as e:
+            self.insertPlainText(f"Error: {str(e)}\\n")
+            self.exit_interactive_session()
+            return
+        
+        self.show_prompt()
+    
+    def exit_interactive_session(self):
+        """인터랙티브 세션 종료"""
+        if self.interactive_process:
+            self.interactive_process.terminate()
+            self.interactive_process = None
+        
+        self.interactive_mode = None
+        self.insertPlainText("\\n")
+        self.show_prompt()
+    
+    def close_terminal(self):
+        """터미널 종료"""
+        if self.interactive_process:
+            self.interactive_process.terminate()
+            self.interactive_process = None
+        pass
 
 class FileInfoDialog(QDialog):
     """파일 정보를 표시하는 다이얼로그"""
@@ -199,183 +1202,8 @@ class FileInfoDialog(QDialog):
         self.setLayout(layout)
 
 
-class FileNode(QGraphicsItem):
-    """파일을 나타내는 둥근 모서리 직사각형 노드"""
-    def __init__(self, filename, x, y, exists=True, file_path=None):
-        super().__init__()
-        self.filename = filename
-        self.file_path = file_path  # 전체 파일 경로
-        self.exists = exists
-        self.width = 180
-        self.height = 60
-        self.corner_radius = 10
-        
-        # 노드 위치 설정
-        self.setPos(x, y)
-        
-        # 드래그 가능하게 설정
-        self.setFlag(QGraphicsItem.ItemIsMovable)
-        self.setFlag(QGraphicsItem.ItemSendsGeometryChanges)
-        self.setFlag(QGraphicsItem.ItemIsSelectable)
-        
-        # 노드를 연결선보다 위에 표시
-        self.setZValue(1)
-        
-        # 컨텍스트 메뉴 활성화
-        self.setAcceptedMouseButtons(Qt.LeftButton | Qt.RightButton)
-        
-        # 연결된 엣지들 저장
-        self.edges = []
-    
-    def boundingRect(self):
-        """노드의 경계 사각형 반환"""
-        return QRectF(0, 0, self.width, self.height)
-    
-    def paint(self, painter, option, widget):
-        """노드 그리기"""
-        # 둥근 모서리 직사각형 경로 생성
-        path = QPainterPath()
-        path.addRoundedRect(self.boundingRect(), self.corner_radius, self.corner_radius)
-        
-        # 노드 스타일 설정
-        if self.exists:
-            brush = QBrush(QColor(173, 216, 230))  # 연한 파란색
-            pen = QPen(QColor(0, 100, 200), 2)
-        else:
-            brush = QBrush(QColor(220, 220, 220))  # 회색
-            pen = QPen(QColor(128, 128, 128), 2)
-        
-        # 선택된 상태이면 테두리 강조
-        if self.isSelected():
-            pen.setWidth(3)
-            pen.setColor(QColor(255, 0, 0))
-        
-        painter.setBrush(brush)
-        painter.setPen(pen)
-        painter.drawPath(path)
-        
-        # 파일명만 추출 (경로 정보 제외)
-        display_filename = os.path.basename(self.filename)
-        folder_path = ""
-        
-        if self.file_path:
-            # 검색 범위 기준으로 상대 경로 계산
-            from pathlib import Path
-            path_obj = Path(self.file_path)
-            parent_path = path_obj.parent
-            if parent_path.name != '.' and str(parent_path) != '.':
-                folder_path = str(parent_path)
-        
-        # 파일명 그리기 (크고 볼드)
-        painter.setPen(QPen(QColor(0, 0, 0)))
-        title_font = QFont()
-        title_font.setPointSize(12)
-        title_font.setBold(True)
-        painter.setFont(title_font)
-        
-        # 파일명 영역
-        title_rect = QRectF(8, 8, self.width - 16, 25)
-        painter.drawText(title_rect, Qt.AlignCenter, display_filename)
-        
-        # 폴더 경로 그리기 (작고 일반체)
-        if folder_path and folder_path != ".":
-            painter.setPen(QPen(QColor(100, 100, 100)))  # 회색
-            path_font = QFont()
-            path_font.setPointSize(8)
-            path_font.setBold(False)
-            painter.setFont(path_font)
-            
-            # 경로가 너무 길면 줄임
-            if len(folder_path) > 20:
-                folder_path = "..." + folder_path[-17:]
-            
-            path_rect = QRectF(8, 35, self.width - 16, 15)
-            painter.drawText(path_rect, Qt.AlignCenter, folder_path)
-    
-    def add_edge(self, edge):
-        """연결된 엣지 추가"""
-        self.edges.append(edge)
-    
-    def itemChange(self, change, value):
-        """노드가 움직일 때 연결된 엣지들도 업데이트"""
-        if change == QGraphicsItem.ItemPositionChange:
-            for edge in self.edges:
-                edge.adjust()
-        return super().itemChange(change, value)
-    
-    def mousePressEvent(self, event):
-        """마우스 클릭 이벤트"""
-        if event.button() == Qt.RightButton:
-            self.show_context_menu(event)
-        else:
-            super().mousePressEvent(event)
-    
-    def show_context_menu(self, event):
-        """컨텍스트 메뉴 표시"""
-        menu = QMenu()
-        
-        # 파일 정보 메뉴
-        action_info = QAction("파일 정보", menu)
-        action_info.triggered.connect(self.show_file_info)
-        
-        # 다른 메뉴 아이템들 (추후 구현)
-        action_open = QAction("파일 열기", menu)
-        action_explore = QAction("폴더에서 보기", menu)
-        
-        menu.addAction(action_info)
-        menu.addSeparator()
-        menu.addAction(action_open)
-        menu.addAction(action_explore)
-        
-        # 메뉴 표시
-        menu.exec_(event.screenPos())
-    
-    def show_file_info(self):
-        """파일 정보 다이얼로그 표시"""
-        dialog = FileInfoDialog(
-            filename=self.filename,
-            file_path=self.file_path,
-            exists=self.exists,
-            parent=None
-        )
-        dialog.exec_()
-    
-    def get_center_point(self):
-        """노드 중심점 반환"""
-        return self.pos() + QPointF(self.width / 2, self.height / 2)
 
 
-class FileEdge(QGraphicsLineItem):
-    """파일 간의 참조 관계를 나타내는 엣지"""
-    def __init__(self, source_node, dest_node):
-        super().__init__()
-        self.source_node = source_node
-        self.dest_node = dest_node
-        
-        # 화살표 스타일 설정
-        self.setPen(QPen(QColor(100, 100, 100), 2))
-        
-        # 연결선을 노드보다 뒤에 표시
-        self.setZValue(0)
-        
-        # 노드들에 이 엣지 등록
-        source_node.add_edge(self)
-        dest_node.add_edge(self)
-        
-        self.adjust()
-    
-    def adjust(self):
-        """노드 위치에 맞춰 엣지 위치 조정"""
-        if not self.source_node or not self.dest_node:
-            return
-        
-        # 노드 중심점 계산
-        source_center = self.source_node.get_center_point()
-        dest_center = self.dest_node.get_center_point()
-        
-        # 선 그리기
-        self.setLine(source_center.x(), source_center.y(), 
-                    dest_center.x(), dest_center.y())
 
 
 class FileReferenceAnalyzer(QMainWindow):
@@ -384,104 +1212,252 @@ class FileReferenceAnalyzer(QMainWindow):
         self.selected_files = []  # 분석할 파일들
         self.search_root = None   # 파일 검색 범위 (상위 폴더)
         self.all_files = {}       # 파일명 -> 경로 매핑
+        self.current_file = ""    # 현재 에디터에 로드된 파일
+        self.is_fullscreen = False # 전체화면 모드 여부
+        self.analysis_results = {}  # 분석 결과 저장
+        self.analyzed_files = set()  # 이미 분석된 파일들 추적
         self.init_ui()
         
     def init_ui(self):
         """UI 초기화"""
         self.setWindowTitle("파일 참조 분석기")
         self.setGeometry(100, 100, 800, 600)
-        
+
+        # 메뉴바 설정
+        self.create_menu_bar()
+
         # 중앙 위젯 설정
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
-        
+
         # 메인 레이아웃
+        main_layout = QVBoxLayout()
+
+        # 탭 위젯 생성
+        self.tab_widget = QTabWidget()
+
+        # 첫 번째 탭: 노드 그래프 뷰
+        self.node_view = NodeGraphicsView()
+        self.tab_widget.addTab(self.node_view, "노드 그래프")
+
+        # 두 번째 탭: 파일 참조 분석
+        self.analyzer_tab = self.create_analyzer_tab()
+        self.tab_widget.addTab(self.analyzer_tab, "파일 참조 분석")
+
+        # 메인 레이아웃에 탭 위젯 추가
+        main_layout.addWidget(self.tab_widget)
+        central_widget.setLayout(main_layout)
+
+    def create_analyzer_tab(self):
+        """파일 참조 분석 탭 생성"""
+        tab_widget = QWidget()
         main_layout = QVBoxLayout()
         
         # 파일 선택 섹션
         file_layout = QHBoxLayout()
         self.file_button = QPushButton("분석할 파일 선택")
         self.file_button.clicked.connect(self.select_files)
+        self.file_button.setMinimumHeight(45)
+        self.file_button.setMinimumWidth(220)
+        
         self.file_label = QLabel("선택된 파일이 없습니다")
         
         file_layout.addWidget(self.file_button)
         file_layout.addWidget(self.file_label)
         file_layout.addStretch()
         
-        # 검색 범위 섹션
+        # 검색 범위 사용자 지정 섹션
         search_layout = QHBoxLayout()
-        self.search_button = QPushButton("파일 검색 범위 설정")
+        self.search_button = QPushButton("검색 범위 사용자 지정")
         self.search_button.clicked.connect(self.select_search_root)
-        self.search_label = QLabel("검색 범위가 설정되지 않았습니다")
+        self.search_button.setMinimumHeight(45)
+        self.search_button.setMinimumWidth(220)
+        
+        self.search_label = QLabel("기본: 선택된 파일의 폴더 및 하위폴더")
         
         search_layout.addWidget(self.search_button)
         search_layout.addWidget(self.search_label)
         search_layout.addStretch()
         
-        # 분석 버튼
-        self.analyze_button = QPushButton("분석 시작")
-        self.analyze_button.clicked.connect(self.analyze_references)
-        self.analyze_button.setEnabled(False)
+        # 컨트롤 패널 (왼쪽 위) - 최소 크기로 고정
+        controls_widget = QWidget()
+        controls_layout = QVBoxLayout()
+        controls_layout.addLayout(file_layout)
+        controls_layout.addLayout(search_layout)
+        controls_layout.setContentsMargins(5, 5, 5, 5)
+        controls_layout.setSpacing(5)
+        controls_widget.setLayout(controls_layout)
+        controls_widget.setMaximumHeight(120)
+        controls_widget.setMinimumHeight(120)
+        controls_widget.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         
-        # 탭 위젯으로 트리뷰와 그래프뷰 분리
-        self.tab_widget = QTabWidget()
-        
-        # 트리 뷰 탭
-        tree_widget = QWidget()
-        tree_layout = QVBoxLayout()
+        # 파일 분석 결과 트리 (왼쪽 아래)
         self.result_tree = QTreeWidget()
-        self.result_tree.setHeaderLabels(["파일명", "참조하는 파일들"])
-        tree_layout.addWidget(self.result_tree)
-        tree_widget.setLayout(tree_layout)
+        self.result_tree.setHeaderLabels(["파일 참조 관계 (재귀적 분석)", ""])
+        self.result_tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.result_tree.customContextMenuRequested.connect(self.show_tree_context_menu)
+        font = self.result_tree.font()
+        font.setPointSize(font.pointSize() + 1)
+        self.result_tree.setFont(font)
+        # 컬럼 너비 조정
+        self.result_tree.setColumnWidth(0, 300)
         
-        # 그래프 뷰 탭
-        graph_widget = QWidget()
-        graph_layout = QVBoxLayout()
+        # 에디터 프레임 및 제목 표시창
+        editor_frame = QWidget()
+        editor_frame_layout = QVBoxLayout()
+        editor_frame_layout.setContentsMargins(0, 0, 0, 0)
+        editor_frame_layout.setSpacing(0)
         
-        # 그래프 뷰 컨트롤 버튼들 (작게)
-        graph_controls = QHBoxLayout()
-        zoom_in_btn = QPushButton("+")
-        zoom_out_btn = QPushButton("-")
-        reset_zoom_btn = QPushButton("전체")
+        # 제목 바 (파일명 + 전체화면 버튼)
+        title_bar = QWidget()
+        title_bar.setStyleSheet("background-color: #f0f0f0; border: 1px solid #ccc;")
+        title_bar.setMaximumHeight(30)
+        title_bar.setMinimumHeight(30)
         
-        # 버튼 크기 설정
-        for btn in [zoom_in_btn, zoom_out_btn]:
-            btn.setMaximumWidth(40)
-            btn.setMaximumHeight(30)
+        title_layout = QHBoxLayout()
+        title_layout.setContentsMargins(5, 0, 5, 0)
         
-        # '전체' 버튼은 텍스트가 잘리지 않도록 더 크게
-        reset_zoom_btn.setMaximumWidth(60)
-        reset_zoom_btn.setMaximumHeight(30)
+        self.file_title_label = QLabel("파일이 선택되지 않음")
+        self.file_title_label.setStyleSheet("font-weight: bold; color: #333;")
         
-        self.graph_view = ZoomableGraphicsView()
-        self.graph_scene = QGraphicsScene()
-        self.graph_view.setScene(self.graph_scene)
+        self.fullscreen_button = QPushButton("⛶")
+        self.fullscreen_button.setStyleSheet("""
+            QPushButton {
+                background-color: transparent;
+                border: none;
+                font-size: 14px;
+                padding: 5px;
+            }
+            QPushButton:hover {
+                background-color: #ddd;
+                border-radius: 3px;
+            }
+        """)
+        self.fullscreen_button.setMaximumWidth(30)
+        self.fullscreen_button.setMaximumHeight(25)
+        self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
         
-        zoom_in_btn.clicked.connect(self.graph_view.zoom_in)
-        zoom_out_btn.clicked.connect(self.graph_view.zoom_out)
-        reset_zoom_btn.clicked.connect(self.graph_view.reset_zoom)
+        # 편집 모드 토글 버튼
+        self.edit_button = QPushButton("✏️")
+        self.edit_button.setToolTip("편집 모드 토글")
+        self.edit_button.setStyleSheet("""
+            QPushButton {
+                background-color: transparent;
+                border: none;
+                font-size: 12px;
+                padding: 5px;
+            }
+            QPushButton:hover {
+                background-color: #ddd;
+                border-radius: 3px;
+            }
+        """)
+        self.edit_button.setMaximumWidth(30)
+        self.edit_button.setMaximumHeight(25)
+        self.edit_button.clicked.connect(self.toggle_edit_mode)
         
-        graph_controls.addWidget(QLabel("확대/축소:"))
-        graph_controls.addWidget(zoom_in_btn)
-        graph_controls.addWidget(zoom_out_btn)
-        graph_controls.addWidget(reset_zoom_btn)
-        graph_controls.addStretch()
+        # 저장 버튼
+        self.save_button = QPushButton("💾")
+        self.save_button.setToolTip("파일 저장")
+        self.save_button.setStyleSheet("""
+            QPushButton {
+                background-color: transparent;
+                border: none;
+                font-size: 12px;
+                padding: 5px;
+            }
+            QPushButton:hover {
+                background-color: #ddd;
+                border-radius: 3px;
+            }
+        """)
+        self.save_button.setMaximumWidth(30)
+        self.save_button.setMaximumHeight(25)
+        self.save_button.clicked.connect(self.save_current_file)
+        self.save_button.setVisible(False)  # 기본적으로 숨김
         
-        graph_layout.addLayout(graph_controls)
-        graph_layout.addWidget(self.graph_view)
-        graph_widget.setLayout(graph_layout)
+        title_layout.addWidget(self.file_title_label)
+        title_layout.addStretch()
+        title_layout.addWidget(self.edit_button)
+        title_layout.addWidget(self.save_button)
+        title_layout.addWidget(self.fullscreen_button)
+        title_bar.setLayout(title_layout)
         
-        # 탭 추가
-        self.tab_widget.addTab(tree_widget, "트리 뷰")
-        self.tab_widget.addTab(graph_widget, "그래프 뷰")
+        # 파일 에디터 (기본적으로 읽기 전용) - QTextEdit으로 변경해서 하이라이팅 지원
+        from PySide2.QtWidgets import QTextEdit
+        self.file_viewer = QTextEdit()
+        self.file_viewer.setReadOnly(True)  # 기본적으로 읽기 전용
+        self.file_viewer.setPlainText("파일을 선택하고 우클릭하여 'Edit'를 선택하면 파일 내용이 표시됩니다.")
+        self.current_file_path = None  # 현재 열린 파일 경로
+        self.is_editor_mode = False  # 편집 모드 여부
+        # 에디터 스타일 설정
+        self.file_viewer.setStyleSheet("""
+            QTextEdit {
+                font-family: 'SF Mono', 'Monaco', 'Menlo', monospace;
+                font-size: 13px;
+                background-color: #ffffff;
+                color: #000000;
+                border: 1px solid #ccc;
+                selection-background-color: #3399ff;
+            }
+        """)
+        
+        editor_frame_layout.addWidget(title_bar)
+        editor_frame_layout.addWidget(self.file_viewer)
+        editor_frame.setLayout(editor_frame_layout)
+        
+        # 실제 터미널 (오른쪽 아래)
+        self.terminal = TerminalWidget()
+        # 터미널에 포커스 설정
+        self.terminal.setFocus()
+        
+        # 4분할 레이아웃 구성
+        # 메인 수평 스플리터 (좌우 분할)
+        main_h_splitter = QSplitter(Qt.Horizontal)
+        
+        # 왼쪽 수직 스플리터 (상하 분할)
+        left_v_splitter = QSplitter(Qt.Vertical)
+        left_v_splitter.addWidget(controls_widget)
+        left_v_splitter.addWidget(self.result_tree)
+        
+        # 오른쪽 수직 스플리터 (상하 분할)
+        right_v_splitter = QSplitter(Qt.Vertical)
+        right_v_splitter.addWidget(editor_frame)
+        right_v_splitter.addWidget(self.terminal)
+        
+        # 메인 스플리터에 좌우 추가
+        self.left_panel = left_v_splitter
+        self.right_panel = right_v_splitter
+        
+        main_h_splitter.addWidget(self.left_panel)
+        main_h_splitter.addWidget(self.right_panel)
+        
+        # 스플리터 비율 설정 (왼쪽 3/4, 오른쪽 1/4)
+        main_h_splitter.setSizes([750, 250])  # 3:1 비율
+        left_v_splitter.setSizes([120, 380])   # 왼쪽: 컨트롤(120) vs 트리(380)
+        right_v_splitter.setSizes([400, 100])  # 오른쪽: 에디터(4/5) vs 터미널(1/5)
+        
+        # 메인 스플리터 저장
+        self.main_splitter = main_h_splitter
         
         # 레이아웃 구성
-        main_layout.addLayout(file_layout)
-        main_layout.addLayout(search_layout)
-        main_layout.addWidget(self.analyze_button)
-        main_layout.addWidget(self.tab_widget)
+        main_layout.addWidget(main_h_splitter)
+
+        tab_widget.setLayout(main_layout)
+        return tab_widget
+    
+    def closeEvent(self, event):
+        """창 닫기 이벤트 처리"""
+        # 터미널 프로세스 즉시 종료
+        try:
+            if hasattr(self, 'terminal') and self.terminal:
+                self.terminal.close_terminal()
+        except:
+            pass
         
-        central_widget.setLayout(main_layout)
+        # 강제 종료로 지연 방지
+        event.accept()
+        QApplication.quit()
         
     def select_files(self):
         """분석할 파일들 선택 다이얼로그"""
@@ -496,23 +1472,187 @@ class FileReferenceAnalyzer(QMainWindow):
                 self.file_label.setText(f"선택된 파일: {os.path.basename(file_paths[0])}")
             else:
                 self.file_label.setText(f"선택된 파일: {len(file_paths)}개")
-            self.check_ready_to_analyze()
             
+            # 자동으로 검색 범위를 선택된 파일들의 공통 디렉토리로 설정
+            self.auto_set_search_root(file_paths)
+            
+            # 자동으로 분석 시작
+            self.analyze_references()
+            
+    def auto_set_search_root(self, file_paths):
+        """선택된 파일들을 기반으로 자동으로 검색 범위 설정"""
+        if not file_paths:
+            return
+        
+        # 모든 파일들의 공통 상위 디렉토리 찾기
+        common_dir = os.path.dirname(file_paths[0])
+        for file_path in file_paths[1:]:
+            file_dir = os.path.dirname(file_path)
+            common_dir = os.path.commonpath([common_dir, file_dir])
+        
+        self.search_root = common_dir
+        self.search_label.setText(f"검색 범위: {common_dir}")
+    
     def select_search_root(self):
-        """파일 검색 범위 설정 다이얼로그"""
+        """검색 범위 사용자 지정 다이얼로그"""
         folder_path = QFileDialog.getExistingDirectory(
-            self, "파일 검색 범위 선택 (상위 폴더)", os.path.expanduser("~")
+            self, "검색 범위 사용자 지정", self.search_root if self.search_root else os.path.expanduser("~")
         )
         
         if folder_path:
             self.search_root = folder_path
-            self.search_label.setText(f"검색 범위: {folder_path}")
-            self.check_ready_to_analyze()
+            self.search_label.setText(f"검색 범위 (사용자 지정): {folder_path}")
+            
+            # 검색 범위가 변경되면 자동으로 다시 분석
+            if self.selected_files:
+                self.analyze_references()
     
-    def check_ready_to_analyze(self):
-        """분석 준비 상태 확인"""
-        ready = bool(self.selected_files and self.search_root)
-        self.analyze_button.setEnabled(ready)
+    def show_tree_context_menu(self, position):
+        """트리 위젯 컨텍스트 메뉴 표시"""
+        item = self.result_tree.itemAt(position)
+        if item is None:
+            return
+        
+        menu = QMenu()
+        
+        # Edit 액션 추가
+        edit_action = QAction("Edit", menu)
+        edit_action.triggered.connect(lambda: self.show_file_content(item))
+        
+        # Open in External Editor 액션 추가
+        external_action = QAction("Open in External Editor", menu)
+        external_action.triggered.connect(lambda: self.open_in_external_editor(item))
+        
+        menu.addAction(edit_action)
+        menu.addAction(external_action)
+        
+        # 메뉴 표시
+        menu.exec_(self.result_tree.mapToGlobal(position))
+    
+    def show_file_content(self, item):
+        """파일 내용을 뷰어에 표시"""
+        file_name = self.get_file_name_from_item(item)
+        if not file_name:
+            return
+        
+        # 파일 경로 찾기
+        file_path = self.find_file_path(file_name)
+        if not file_path or not os.path.exists(file_path):
+            self.file_viewer.setPlainText(f"파일을 찾을 수 없습니다: {file_name}")
+            return
+        
+        try:
+            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                content = f.read()
+            
+            # 현재 파일 경로 설정
+            self.current_file_path = file_path
+            self.current_file = file_name
+            self.file_title_label.setText(f"{file_name}")
+            
+            # 참조된 파일들 정보 가져오기
+            references = set()
+            if hasattr(self, 'analysis_results') and file_name in self.analysis_results:
+                references = self.analysis_results[file_name]
+            
+            # 하이라이팅 적용 후 에디터에 표시
+            if references:
+                self.highlight_referenced_lines(content, references, file_name)
+            else:
+                self.file_viewer.setPlainText(content)
+                
+        except Exception as e:
+            self.file_viewer.setPlainText(f"파일 읽기 오류: {str(e)}")
+            self.current_file_path = None
+            self.current_file = ""
+            self.file_title_label.setText("파일 로드 실패")
+    
+    def open_in_external_editor(self, item):
+        """외부 에디터로 파일 열기"""
+        file_name = self.get_file_name_from_item(item)
+        if not file_name:
+            return
+        
+        file_path = self.find_file_path(file_name)
+        if not file_path or not os.path.exists(file_path):
+            return
+        
+        try:
+            import subprocess
+            import platform
+            
+            system = platform.system()
+            if system == "Darwin":  # macOS
+                subprocess.run(["open", file_path])
+            elif system == "Windows":
+                subprocess.run(["notepad", file_path])
+            else:  # Linux
+                subprocess.run(["xdg-open", file_path])
+                
+            pass  # 성공 메시지 제거
+        except Exception:
+            pass  # 에러 메시지 제거
+    
+    def get_file_name_from_item(self, item):
+        """트리 아이템에서 파일명 추출"""
+        if item is None:
+            return None
+            
+        item_text = item.text(0)
+        
+        # 최상위 아이템이거나 재귀 트리의 하위 파일인 경우
+        if item.parent() is None:
+            # 최상위 아이템 (분석된 파일)
+            return item_text
+        else:
+            # 자식 아이템들 처리
+            if item_text.startswith("→ "):
+                # 참조 파일 형태: "→ filename" 또는 "→ filename (파일 없음)"
+                filename = item_text[2:].replace(" (파일 없음)", "")
+                # 경로가 포함된 경우 파일명만 추출
+                if '/' in filename:
+                    filename = filename.split('/')[-1]
+                return filename
+            elif item_text.startswith("    ↪ "):
+                # 순환 참조 파일: "    ↪ filename (이미 분석됨)"
+                filename = item_text[6:].replace(" (이미 분석됨)", "")
+                return filename
+            elif not item_text.startswith("참조 없음") and not item_text.startswith("→"):
+                # 재귀 트리의 하위 파일명 (직접 파일명)
+                return item_text
+                
+        return None
+    
+    def find_file_path(self, file_name):
+        """파일명으로 실제 파일 경로 찾기"""
+        # 선택된 파일들 중에서 먼저 찾기
+        for selected_file in self.selected_files:
+            if os.path.basename(selected_file) == file_name:
+                return selected_file
+        
+        # all_files에서 찾기
+        if file_name in self.all_files:
+            file_paths = self.all_files[file_name]
+            if isinstance(file_paths, list):
+                return file_paths[0]
+            else:
+                return file_paths
+        
+        return None
+    
+    def toggle_fullscreen(self):
+        """에디터 전체화면 모드 토글"""
+        if self.is_fullscreen:
+            # 전체화면 해제 - 왼쪽 패널 복원
+            self.left_panel.show()
+            self.main_splitter.setSizes([750, 250])  # 3:1 비율
+            self.fullscreen_button.setText("⛶")  # 전체화면 아이콘
+            self.is_fullscreen = False
+        else:
+            # 전체화면 모드 - 왼쪽 패널 숨김
+            self.left_panel.hide()
+            self.fullscreen_button.setText("⬜")  # 복원 아이콘
+            self.is_fullscreen = True
             
     def analyze_references(self):
         """파일 참조 관계 분석"""
@@ -520,26 +1660,72 @@ class FileReferenceAnalyzer(QMainWindow):
             return
             
         self.result_tree.clear()
+        self.analysis_results = {}
+        self.analyzed_files = set()
         
         # 1단계: 검색 범위의 모든 파일 수집 및 매핑 생성
         self.build_file_mapping()
         
-        # 2단계: 선택된 파일들만 분석
-        for file_path in self.selected_files:
-            self.analyze_single_file(file_path)
+        # 2단계: 선택된 파일들부터 재귀적 분석 시작
+        files_to_analyze = list(self.selected_files)
+        
+        while files_to_analyze:
+            file_path = files_to_analyze.pop(0)
+            
+            # 이미 분석한 파일은 스킵
+            if file_path in self.analyzed_files:
+                continue
+                
+            # 파일 분석 및 트리 추가
+            item = self.analyze_single_file_recursive(file_path)
+            if item:
+                self.result_tree.addTopLevelItem(item)
+                
+            # 참조된 존재하는 파일들을 분석 대상에 추가
+            file_name = os.path.basename(file_path)
+            if file_name in self.analysis_results:
+                references = self.analysis_results[file_name]
+                for status, ref_file in references:
+                    if status == '존재':  # 존재하는 파일만 추가 분석
+                        ref_path = self.find_file_path(ref_file.split('/')[-1])
+                        if ref_path and ref_path not in self.analyzed_files:
+                            files_to_analyze.append(ref_path)
             
         self.result_tree.expandAll()
-        
-        # 3단계: 그래프 뷰 업데이트
-        self.update_graph_view()
     
-    def analyze_single_file(self, file_path):
-        """단일 파일 분석하여 트리에 추가"""
+    def analyze_single_file_recursive(self, file_path, depth=0, max_depth=5):
+        """단일 파일을 재귀적으로 분석하여 트리 아이템 반환"""
+        if depth > max_depth:  # 무한 재귀 방지
+            return None
+            
         file_name = os.path.basename(file_path)
+        
+        # 이미 분석한 파일은 스킵
+        if file_path in self.analyzed_files:
+            return None
+            
+        self.analyzed_files.add(file_path)
         references = self.find_references(file_path)
         
-        # 트리 아이템 생성
+        # 분석 결과 저장
+        self.analysis_results[file_name] = references
+        
+        # 트리 아이템 생성 (depth에 따라 색상 구분)
         item = QTreeWidgetItem([file_name, ""])
+        
+        # depth에 따른 색상 구분
+        if depth == 0:
+            # 최초 선택된 파일은 굵게
+            item.setFont(0, QFont("", 10, QFont.Bold))
+        elif depth == 1:
+            # 1차 참조 파일은 파란색
+            item.setForeground(0, QColor(0, 0, 255))
+        elif depth == 2:
+            # 2차 참조 파일은 초록색
+            item.setForeground(0, QColor(0, 128, 0))
+        else:
+            # 3차 이상은 보라색
+            item.setForeground(0, QColor(128, 0, 128))
         
         if references:
             for ref in references:
@@ -547,7 +1733,21 @@ class FileReferenceAnalyzer(QMainWindow):
                     status, ref_path = ref
                     if status == '존재':
                         child_item = QTreeWidgetItem([f"→ {ref_path}", ""])
-                        # 일반 색상 (기본)
+                        
+                        # 존재하는 파일인 경우 재귀적으로 분석
+                        ref_filename = ref_path.split('/')[-1]
+                        ref_full_path = self.find_file_path(ref_filename)
+                        
+                        if ref_full_path and ref_full_path not in self.analyzed_files and depth < max_depth:
+                            sub_item = self.analyze_single_file_recursive(ref_full_path, depth + 1, max_depth)
+                            if sub_item:
+                                child_item.addChild(sub_item)
+                        elif ref_full_path and ref_full_path in self.analyzed_files:
+                            # 이미 분석된 파일은 참조만 표시
+                            circular_item = QTreeWidgetItem([f"    ↪ {ref_filename} (이미 분석됨)", ""])
+                            circular_item.setForeground(0, QColor(100, 100, 100))  # 회색으로 표시
+                            child_item.addChild(circular_item)
+                        
                     else:  # '없음'
                         child_item = QTreeWidgetItem([f"→ {ref_path} (파일 없음)", ""])
                         # 회색 색상 설정
@@ -561,125 +1761,9 @@ class FileReferenceAnalyzer(QMainWindow):
             child_item = QTreeWidgetItem(["참조 없음", ""])
             item.addChild(child_item)
             
-        self.result_tree.addTopLevelItem(item)
+        return item
     
-    def update_graph_view(self):
-        """그래프 뷰 업데이트"""
-        self.graph_scene.clear()
-        
-        # 파일별 참조 관계 수집
-        file_references = {}
-        
-        # 트리에서 참조 관계 정보 추출
-        for i in range(self.result_tree.topLevelItemCount()):
-            parent_item = self.result_tree.topLevelItem(i)
-            parent_file = parent_item.text(0)
-            references = []
-            
-            for j in range(parent_item.childCount()):
-                child_item = parent_item.child(j)
-                ref_text = child_item.text(0)
-                if ref_text != "참조 없음" and ref_text.startswith("→ "):
-                    ref_file = ref_text[2:].replace(" (파일 없음)", "")
-                    exists = "(파일 없음)" not in ref_text
-                    references.append((ref_file, exists))
-            
-            file_references[parent_file] = references
-        
-        # 노드 생성 및 위치 설정
-        nodes = {}
-        all_files = set(file_references.keys())
-        
-        # 참조되는 파일들도 추가
-        for refs in file_references.values():
-            for ref_file, _ in refs:
-                all_files.add(ref_file)
-        
-        # 원형 배치로 노드 위치 계산
-        import math
-        center_x, center_y = 400, 300
-        radius = 200
-        angle_step = 2 * math.pi / len(all_files) if all_files else 0
-        
-        for i, filename in enumerate(all_files):
-            angle = i * angle_step
-            x = center_x + radius * math.cos(angle)
-            y = center_y + radius * math.sin(angle)
-            
-            # 선택된 파일인지 확인
-            is_selected = any(os.path.basename(f) == filename for f in self.selected_files)
-            
-            # 파일 경로 찾기
-            file_path = None
-            exists = True
-            
-            # 실제 파일인 경우 경로 찾기
-            if filename in self.all_files:
-                if isinstance(self.all_files[filename], list):
-                    file_path = self.all_files[filename][0]  # 첫 번째 경로 사용
-                else:
-                    file_path = self.all_files[filename]
-            else:
-                # 존재하지 않는 파일의 경우
-                exists = False
-                for refs in file_references.values():
-                    for ref_file, ref_exists in refs:
-                        if ref_file == filename:
-                            exists = ref_exists
-                            break
-            
-            # 노드 생성 (파일 경로 정보 포함)
-            node = FileNode(filename, x, y, exists, file_path)
-            
-            # 선택된 파일은 다른 색상으로 표시하기 위해 선택 상태로 설정
-            if is_selected:
-                node.setSelected(True)
-            
-            nodes[filename] = node
-            self.graph_scene.addItem(node)
-        
-        # 엣지 생성
-        for source_file, references in file_references.items():
-            if source_file in nodes:
-                for ref_file, exists in references:
-                    if ref_file in nodes:
-                        edge = FileEdge(nodes[source_file], nodes[ref_file])
-                        
-                        # 존재하지 않는 파일로의 연결은 점선으로
-                        if not exists:
-                            pen = QPen(QColor(128, 128, 128), 2)
-                            pen.setStyle(Qt.DashLine)
-                            edge.setPen(pen)
-                        
-                        self.graph_scene.addItem(edge)
-        
-        # 뷰 영역 조정
-        self.graph_scene.setSceneRect(self.graph_scene.itemsBoundingRect())
-        self.graph_view.fitInView(self.graph_scene.sceneRect(), Qt.KeepAspectRatio)
     
-    def zoom_in(self):
-        """그래프 뷰 확대"""
-        self.graph_view.scale(1.25, 1.25)
-    
-    def zoom_out(self):
-        """그래프 뷰 축소"""
-        self.graph_view.scale(0.8, 0.8)
-    
-    def reset_zoom(self):
-        """그래프 뷰 전체 보기"""
-        self.graph_view.fitInView(self.graph_scene.sceneRect(), Qt.KeepAspectRatio)
-    
-    def graph_wheel_event(self, event):
-        """마우스 휠로 확대/축소"""
-        if event.modifiers() == Qt.ControlModifier:
-            # Ctrl + 휠: 확대/축소
-            if event.angleDelta().y() > 0:
-                self.zoom_in()
-            else:
-                self.zoom_out()
-        else:
-            # 일반 휠: 기본 스크롤 동작
-            QGraphicsView.wheelEvent(self.graph_view, event)
     
     def build_file_mapping(self):
         """검색 범위의 모든 파일을 수집하고 파일명 -> 경로 매핑 생성"""
@@ -834,7 +1918,6 @@ class FileReferenceAnalyzer(QMainWindow):
                 return True
         
         # 추가 휴리스틱: 파일명이 단독으로 나타나고 주변에 코드 관련 키워드가 있는지
-        filename_positions = []
         for match in re.finditer(re.escape(filename), content):
             start, end = match.span()
             # 앞뒤 50자 컨텍스트 확인
@@ -874,6 +1957,333 @@ class FileReferenceAnalyzer(QMainWindow):
                 continue
         
         return best_path
+    
+
+    def create_menu_bar(self):
+        """메뉴바 생성"""
+        menubar = self.menuBar()
+
+        # 파일 메뉴
+        file_menu = menubar.addMenu('File')
+
+        # New File 액션
+        new_file_action = QAction('New File', self)
+        new_file_action.setShortcut('Ctrl+N')
+        new_file_action.setStatusTip('새 파일을 만듭니다')
+        new_file_action.triggered.connect(self.new_file)
+        file_menu.addAction(new_file_action)
+
+        file_menu.addSeparator()
+
+        # Open 액션
+        open_action = QAction('Open', self)
+        open_action.setShortcut('Ctrl+O')
+        open_action.setStatusTip('파일을 엽니다')
+        open_action.triggered.connect(self.open_file)
+        file_menu.addAction(open_action)
+
+        file_menu.addSeparator()
+
+        # Save 액션
+        save_action = QAction('Save', self)
+        save_action.setShortcut('Ctrl+S')
+        save_action.setStatusTip('현재 파일을 저장합니다')
+        save_action.triggered.connect(self.save_current_file)
+        file_menu.addAction(save_action)
+
+        # Save As 액션
+        save_as_action = QAction('Save As', self)
+        save_as_action.setShortcut('Ctrl+Shift+S')
+        save_as_action.setStatusTip('다른 이름으로 저장합니다')
+        save_as_action.triggered.connect(self.save_as_file)
+        file_menu.addAction(save_as_action)
+
+        # 편집 메뉴
+        edit_menu = menubar.addMenu('편집')
+
+        # 편집 모드 토글 액션
+        toggle_edit_action = QAction('편집 모드 토글', self)
+        toggle_edit_action.setShortcut('Ctrl+E')
+        toggle_edit_action.setStatusTip('편집 모드를 토글합니다')
+        toggle_edit_action.triggered.connect(self.toggle_edit_mode)
+        edit_menu.addAction(toggle_edit_action)
+
+    def toggle_edit_mode(self):
+        """편집 모드 토글"""
+        self.is_editor_mode = not self.is_editor_mode
+        self.file_viewer.setReadOnly(not self.is_editor_mode)
+        
+        # 편집 모드에 따라 버튼 표시/숨김
+        if self.is_editor_mode:
+            self.save_button.setVisible(True)
+            self.edit_button.setText("🔒")  # 잠금 아이콘으로 변경
+            self.edit_button.setToolTip("읽기 전용 모드로 전환")
+            # 에디터 배경색을 편집 가능하게 변경
+            self.file_viewer.setStyleSheet("""
+                QTextEdit {
+                    font-family: 'SF Mono', 'Monaco', 'Menlo', monospace;
+                    font-size: 13px;
+                    background-color: #fffff8;
+                    color: #000000;
+                    border: 1px solid #ccc;
+                    selection-background-color: #3399ff;
+                }
+            """)
+        else:
+            self.save_button.setVisible(False)
+            self.edit_button.setText("✏️")  # 편집 아이콘으로 변경
+            self.edit_button.setToolTip("편집 모드로 전환")
+            # 에디터 배경색을 읽기 전용으로 변경
+            self.file_viewer.setStyleSheet("""
+                QTextEdit {
+                    font-family: 'SF Mono', 'Monaco', 'Menlo', monospace;
+                    font-size: 13px;
+                    background-color: #ffffff;
+                    color: #000000;
+                    border: 1px solid #ccc;
+                    selection-background-color: #3399ff;
+                }
+            """)
+    
+    def new_file(self):
+        """새 파일 노드 추가"""
+        # 노드 그래프 탭으로 전환
+        self.tab_widget.setCurrentIndex(0)
+
+        # 화면 중앙에 노드 추가
+        self.node_view.add_node(0, 0)
+
+    def open_file(self):
+        """파일 열기 다이얼로그"""
+        # 현재 탭이 노드 그래프 탭인지 확인
+        current_tab_index = self.tab_widget.currentIndex()
+
+        if current_tab_index == 0:  # 노드 그래프 탭
+            file_path, _ = QFileDialog.getOpenFileName(
+                self, "노드 그래프 열기", os.path.expanduser("~"),
+                "Node Graph Files (*.ngraph);;JSON Files (*.json);;All Files (*)"
+            )
+
+            if file_path:
+                try:
+                    self.node_view.load_from_file(file_path)
+                    self.current_file_path = file_path
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.information(self, "불러오기 완료", f"노드 그래프를 불러왔습니다:\n{file_path}")
+                except Exception as e:
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.critical(self, "열기 오류", f"파일 열기 중 오류가 발생했습니다:\n{str(e)}")
+        else:  # 기타 탭
+            file_path, _ = QFileDialog.getOpenFileName(
+                self, "파일 열기", os.path.expanduser("~"),
+                "모든 파일 (*);; Python (*.py);; Shell (*.sh *.bash);; YAML (*.yaml *.yml);; JSON (*.json)"
+            )
+
+            if file_path:
+                try:
+                    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                        content = f.read()
+
+                    # 새 탭의 에디터에 파일 내용 표시
+                    # TODO: 새 탭에 에디터 추가 후 구현
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.information(self, "알림", f"파일 열기 기능은 아직 구현 중입니다:\n{file_path}")
+
+                except Exception as e:
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.critical(self, "열기 오류", f"파일 열기 중 오류가 발생했습니다:\n{str(e)}")
+
+    def save_current_file(self):
+        """현재 파일 저장"""
+        # 현재 탭이 노드 그래프 탭인지 확인
+        current_tab_index = self.tab_widget.currentIndex()
+
+        if current_tab_index == 0:  # 노드 그래프 탭
+            if not self.current_file_path:
+                # 파일이 선택되지 않은 경우 Save As 다이얼로그 표시
+                self.save_as_file()
+                return
+
+            try:
+                self.node_view.save_to_file(self.current_file_path)
+                from PySide2.QtWidgets import QMessageBox
+                QMessageBox.information(self, "저장 완료", f"노드 그래프가 저장되었습니다:\n{self.current_file_path}")
+
+            except Exception as e:
+                from PySide2.QtWidgets import QMessageBox
+                QMessageBox.critical(self, "저장 오류", f"파일 저장 중 오류가 발생했습니다:\n{str(e)}")
+        else:  # 기타 탭
+            if not self.current_file_path:
+                # 파일이 선택되지 않은 경우 Save As 다이얼로그 표시
+                self.save_as_file()
+                return
+
+            try:
+                # 파일 내용 저장 - HTML이 설정된 경우 원본 텍스트로 변환
+                if hasattr(self.file_viewer, 'toPlainText'):
+                    content = self.file_viewer.toPlainText()
+                else:
+                    content = self.file_viewer.document().toPlainText()
+                with open(self.current_file_path, 'w', encoding='utf-8') as f:
+                    f.write(content)
+
+                from PySide2.QtWidgets import QMessageBox
+                QMessageBox.information(self, "저장 완료", f"파일이 저장되었습니다:\n{self.current_file_path}")
+
+            except Exception as e:
+                from PySide2.QtWidgets import QMessageBox
+                QMessageBox.critical(self, "저장 오류", f"파일 저장 중 오류가 발생했습니다:\n{str(e)}")
+
+    def save_as_file(self):
+        """다른 이름으로 저장"""
+        # 현재 탭이 노드 그래프 탭인지 확인
+        current_tab_index = self.tab_widget.currentIndex()
+
+        if current_tab_index == 0:  # 노드 그래프 탭
+            file_path, _ = QFileDialog.getSaveFileName(
+                self, "노드 그래프 다른 이름으로 저장", os.path.expanduser("~"),
+                "Node Graph Files (*.ngraph);;JSON Files (*.json);;All Files (*)"
+            )
+
+            if file_path:
+                try:
+                    self.node_view.save_to_file(file_path)
+                    self.current_file_path = file_path
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.information(self, "저장 완료", f"노드 그래프가 저장되었습니다:\n{file_path}")
+
+                except Exception as e:
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.critical(self, "저장 오류", f"파일 저장 중 오류가 발생했습니다:\n{str(e)}")
+        else:  # 기타 탭
+            file_path, _ = QFileDialog.getSaveFileName(
+                self, "다른 이름으로 저장", os.path.expanduser("~"),
+                "모든 파일 (*);; Python (*.py);; Shell (*.sh *.bash);; YAML (*.yaml *.yml);; JSON (*.json)"
+            )
+
+            if file_path:
+                try:
+                    # 파일 내용 저장
+                    if hasattr(self.file_viewer, 'toPlainText'):
+                        content = self.file_viewer.toPlainText()
+                    else:
+                        content = self.file_viewer.document().toPlainText()
+                    with open(file_path, 'w', encoding='utf-8') as f:
+                        f.write(content)
+
+                    # 현재 파일 경로 업데이트
+                    self.current_file_path = file_path
+                    self.file_title_label.setText(os.path.basename(file_path))
+
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.information(self, "저장 완료", f"파일이 저장되었습니다:\n{file_path}")
+
+                except Exception as e:
+                    from PySide2.QtWidgets import QMessageBox
+                    QMessageBox.critical(self, "저장 오류", f"파일 저장 중 오류가 발생했습니다:\n{str(e)}")
+    
+    def highlight_referenced_lines(self, content, references, current_filename):
+        """참조된 파일들의 라인을 하이라이트"""
+        if not references:
+            self.file_viewer.setPlainText(content)
+            return
+        
+        # 참조된 파일명들 추출
+        ref_files = set()
+        for status, ref_file in references:
+            if '/' in ref_file:
+                filename = ref_file.split('/')[-1]
+            else:
+                filename = ref_file
+            ref_files.add(filename)
+        
+        # HTML 형태로 하이라이팅 적용
+        lines = content.split('\n')
+        highlighted_lines = []
+        
+        # 존재하는 파일과 존재하지 않는 파일 분류
+        existing_files = set()
+        missing_files = set()
+        for status, ref_file in references:
+            if '/' in ref_file:
+                filename = ref_file.split('/')[-1]
+            else:
+                filename = ref_file
+            if status == '존재':
+                existing_files.add(filename)
+            else:  # '없음'
+                missing_files.add(filename)
+        
+        for line in lines:
+            line_has_reference = False
+            line_has_missing_reference = False
+            highlighted_line = line
+            
+            # 존재하는 파일 참조 확인
+            for ref_file in existing_files:
+                if ref_file in line:
+                    if self.is_valid_reference_in_line(line, ref_file, current_filename):
+                        line_has_reference = True
+                        # 존재하는 파일은 노란색 배경
+                        highlighted_line = highlighted_line.replace(
+                            ref_file, 
+                            f'<span style="background-color: #ffeb3b; color: #000000; font-weight: bold;">{ref_file}</span>'
+                        )
+            
+            # 존재하지 않는 파일 참조 확인
+            for ref_file in missing_files:
+                if ref_file in line:
+                    if self.is_valid_reference_in_line(line, ref_file, current_filename):
+                        line_has_missing_reference = True
+                        # 존재하지 않는 파일은 빨간색 배경
+                        highlighted_line = highlighted_line.replace(
+                            ref_file, 
+                            f'<span style="background-color: #f8d7da; color: #721c24; font-weight: bold; text-decoration: line-through;">{ref_file}</span>'
+                        )
+            
+            # 라인 배경 설정
+            if line_has_reference:
+                # 존재하는 파일 참조가 있는 라인: 연한 노란색 배경
+                highlighted_line = f'<div style="background-color: #fff3cd; padding: 2px 0;">{highlighted_line}</div>'
+            elif line_has_missing_reference:
+                # 존재하지 않는 파일 참조가 있는 라인: 연한 빨간색 배경
+                highlighted_line = f'<div style="background-color: #f8d7da; padding: 2px 0;">{highlighted_line}</div>'
+            else:
+                highlighted_line = f'<div>{highlighted_line}</div>'
+                
+            highlighted_lines.append(highlighted_line)
+        
+        # HTML로 설정
+        html_content = '<pre style="margin: 0; font-family: monospace;">' + '\n'.join(highlighted_lines) + '</pre>'
+        self.file_viewer.setHtml(html_content)
+    
+    def is_valid_reference_in_line(self, line, ref_file, current_filename):
+        """라인에서 참조가 유효한지 검증"""
+        import re
+        
+        # 자기 자신을 참조하는 경우 제외
+        if ref_file == current_filename:
+            return False
+        
+        # 주석인 경우 제외
+        if line.strip().startswith('#') or line.strip().startswith('//'):
+            return False
+        
+        # 문자열이나 경로 형태로 참조되는 경우 확인
+        patterns = [
+            fr'\b{re.escape(ref_file)}\b',  # 단어 경계로 구분된 파일명
+            fr'["\'].*{re.escape(ref_file)}.*["\']',  # 따옴표 내의 파일명
+            fr'import.*{re.escape(ref_file)}',  # import 문
+            fr'from.*{re.escape(ref_file)}',  # from import 문
+            fr'include.*{re.escape(ref_file)}',  # include 문
+            fr'require.*{re.escape(ref_file)}',  # require 문
+        ]
+        
+        for pattern in patterns:
+            if re.search(pattern, line, re.IGNORECASE):
+                return True
+        
+        return False
     
 
 
