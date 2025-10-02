@@ -19,39 +19,195 @@ from PySide2.QtWidgets import (QApplication, QMainWindow, QVBoxLayout,
 from PySide2.QtCore import Qt, QProcess, Signal, QTimer, QRectF, QPointF
 from PySide2.QtGui import QColor, QFont, QTextCursor, QPainter, QPen, QBrush
 from PySide2.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsItem, QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsPathItem, QPlainTextEdit, QSplitter, QTextBrowser
-from PySide2.QtGui import QPainterPath, QTextCharFormat, QColor as QColor2, QFont as QFont2
+from PySide2.QtGui import QPainterPath, QTextCharFormat, QColor as QColor2, QFont as QFont2, QSyntaxHighlighter
+
+
+class AnnotationHighlighter(QSyntaxHighlighter):
+    """주석을 하이라이트하는 Syntax Highlighter"""
+    def __init__(self, parent=None, original_lines=None):
+        super().__init__(parent)
+        self.original_lines = original_lines or []
+
+        # 새로 추가한 주석 포맷 설정 (밝은 녹색)
+        self.new_annotation_format = QTextCharFormat()
+        self.new_annotation_format.setForeground(QColor(0, 180, 0))  # 밝은 녹색
+        self.new_annotation_format.setFontWeight(QFont.Bold)
+
+        # 원본 주석 포맷 설정 (흐린 회색)
+        self.original_comment_format = QTextCharFormat()
+        self.original_comment_format.setForeground(QColor(100, 100, 100))  # 흐린 회색
+        self.original_comment_format.setFontItalic(True)
+
+        # 수정된 내용 포맷 설정 (빨간색)
+        self.modified_format = QTextCharFormat()
+        self.modified_format.setForeground(QColor(200, 0, 0))  # 빨간색
+        self.modified_format.setFontWeight(QFont.Bold)
+
+    def update_original_lines(self, lines):
+        """원본 라인 업데이트"""
+        self.original_lines = lines
+        self.rehighlight()
+
+    def normalize_whitespace(self, text):
+        """텍스트 정규화 - 연속된 공백을 하나로, 양끝 공백 제거"""
+        import re
+        # 연속된 공백을 하나의 공백으로 변환
+        normalized = re.sub(r'\s+', ' ', text)
+        return normalized.strip()
+
+    def highlightBlock(self, text):
+        """각 텍스트 블록(라인)에 하이라이팅 적용"""
+        # 현재 블록(라인) 번호
+        block_number = self.currentBlock().blockNumber()
+
+        # # 기호 찾기
+        comment_index = text.find('#')
+
+        if comment_index >= 0:
+            # 주석이 있는 경우
+            if block_number < len(self.original_lines):
+                original_line = self.original_lines[block_number]
+                original_comment_index = original_line.find('#')
+
+                # 원본에도 주석이 있는지 확인
+                if original_comment_index >= 0:
+                    # 원본에도 주석이 있음
+                    original_before_comment = original_line[:original_comment_index]
+                    current_before_comment = text[:comment_index]
+
+                    # 공백 정규화 후 비교
+                    if self.normalize_whitespace(current_before_comment) != self.normalize_whitespace(original_before_comment):
+                        # 코드가 수정됨 -> 빨간색
+                        self.setFormat(0, comment_index, self.modified_format)
+                    # 같으면 기본 색상 (포맷 설정 안 함)
+
+                    # 주석 부분은 원본 주석 색상 (흐린 회색)
+                    length = len(text) - comment_index
+                    self.setFormat(comment_index, length, self.original_comment_format)
+                else:
+                    # 원본에는 주석 없음 - 새로 추가한 주석
+                    original_before_comment = original_line
+                    current_before_comment = text[:comment_index]
+
+                    # 공백 정규화 후 비교
+                    if self.normalize_whitespace(current_before_comment) != self.normalize_whitespace(original_before_comment):
+                        # 코드가 수정됨 -> 빨간색
+                        self.setFormat(0, comment_index, self.modified_format)
+                    # 같으면 기본 색상 (포맷 설정 안 함)
+
+                    # 주석은 새로 추가한 것 -> 밝은 녹색
+                    length = len(text) - comment_index
+                    self.setFormat(comment_index, length, self.new_annotation_format)
+            else:
+                # 원본에 없는 새로운 라인
+                if comment_index > 0 and text[:comment_index].strip():
+                    # # 앞에 실제 코드가 있으면 빨간색
+                    self.setFormat(0, comment_index, self.modified_format)
+
+                # 주석은 새로 추가한 것 -> 밝은 녹색
+                length = len(text) - comment_index
+                self.setFormat(comment_index, length, self.new_annotation_format)
+        else:
+            # # 기호가 없는 경우
+            if block_number < len(self.original_lines):
+                original_line = self.original_lines[block_number]
+
+                # 원본에 주석이 있을 수 있으므로 주석 제거 후 비교
+                original_comment_index = original_line.find('#')
+                if original_comment_index >= 0:
+                    original_without_comment = original_line[:original_comment_index]
+                else:
+                    original_without_comment = original_line
+
+                # 공백 정규화 후 비교
+                if self.normalize_whitespace(text) != self.normalize_whitespace(original_without_comment):
+                    # 빈 라인 추가는 무시 (실제 내용이 있을 때만 빨간색)
+                    if text.strip() or original_without_comment.strip():
+                        self.setFormat(0, len(text), self.modified_format)
+            else:
+                # 원본에 없는 새로운 라인이면 빨간색으로
+                if text.strip():  # 빈 라인이 아니면
+                    self.setFormat(0, len(text), self.modified_format)
 
 
 class FileViewerWidget(QWidget):
     """파일 내용 + 주석을 표시하는 위젯 (단일 에디터)"""
-    def __init__(self, node, parent=None):
+    def __init__(self, node=None, parent=None, multi_selection=False):
         super().__init__(parent)
         self.node = node
+        self.multi_selection = multi_selection
         self.init_ui()
-        self.load_file_content()
+        if not multi_selection and node:
+            self.load_file_content()
 
     def init_ui(self):
         """UI 초기화"""
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
 
+        # 다중 선택 시 안내 메시지만 표시
+        if self.multi_selection:
+            message_label = QLabel("📋 여러 노드가 선택되었습니다")
+            message_label.setStyleSheet("""
+                QLabel {
+                    font-size: 14px;
+                    color: #666;
+                    padding: 20px;
+                }
+            """)
+            message_label.setAlignment(Qt.AlignCenter)
+            layout.addWidget(message_label)
+            self.setLayout(layout)
+            return
+
+        # 노드가 없거나 파일 연결이 없는 경우
+        if not self.node or not self.node.connected_file:
+            message_label = QLabel("📄 파일이 연결된 노드를 선택하세요")
+            message_label.setStyleSheet("""
+                QLabel {
+                    font-size: 14px;
+                    color: #999;
+                    padding: 20px;
+                }
+            """)
+            message_label.setAlignment(Qt.AlignCenter)
+            layout.addWidget(message_label)
+            self.setLayout(layout)
+            return
+
         # 상단: 파일 경로 + 버튼
         top_bar = QWidget()
         top_layout = QHBoxLayout()
         top_layout.setContentsMargins(5, 5, 5, 5)
 
-        path_label = QLabel(f"📄 {self.node.connected_file}")
-        path_label.setStyleSheet("font-weight: bold;")
-        top_layout.addWidget(path_label)
+        # 파일 경로 라벨 (elided, 클릭 가능)
+        self.path_label = QLabel()
+        self.path_label.setStyleSheet("""
+            QLabel {
+                font-weight: bold;
+                color: #0066cc;
+                text-decoration: underline;
+                cursor: pointer;
+            }
+            QLabel:hover {
+                color: #0099ff;
+            }
+        """)
+        self.path_label.setTextFormat(Qt.PlainText)
+        self.path_label.setWordWrap(False)
+        self.path_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.path_label.setMinimumWidth(100)
+        self.update_path_label()
+
+        # 클릭 시 파일 위치 열기
+        self.path_label.mousePressEvent = lambda e: self.open_file_location()
+        self.path_label.setToolTip(f"클릭하여 파일 위치 열기\n{self.node.connected_file}")
+
+        top_layout.addWidget(self.path_label, 1)
 
         top_layout.addStretch()
 
-        # 저장 버튼
-        save_btn = QPushButton("저장")
-        save_btn.clicked.connect(self.save_content)
-        top_layout.addWidget(save_btn)
-
-        # 새로고침 버튼
+        # 새로고침 버튼만 유지 (저장 버튼 제거)
         refresh_btn = QPushButton("원본 새로고침")
         refresh_btn.clicked.connect(self.refresh_original)
         top_layout.addWidget(refresh_btn)
@@ -59,7 +215,7 @@ class FileViewerWidget(QWidget):
         top_bar.setLayout(top_layout)
         layout.addWidget(top_bar)
 
-        # 파일 에디터 (편집 가능)
+        # 파일 에디터 (편집 가능, 다크 테마)
         from PySide2.QtWidgets import QTextEdit
         self.editor = QTextEdit()
         self.editor.setLineWrapMode(QTextEdit.NoWrap)
@@ -67,19 +223,75 @@ class FileViewerWidget(QWidget):
             QTextEdit {
                 font-family: 'Monaco', 'Menlo', 'Courier New', monospace;
                 font-size: 12px;
-                background-color: #ffffff;
-                color: #000000;
-                border: 1px solid #ccc;
+                background-color: #1e1e1e;
+                color: #d4d4d4;
+                border: 1px solid #555;
+                selection-background-color: #264f78;
             }
         """)
+
+        # Syntax Highlighter 적용 (주석을 녹색, 수정 내용을 빨간색으로 표시)
+        # 원본 라인 준비
+        original_lines = self.node.cached_content.split('\n') if self.node.cached_content else []
+        self.highlighter = AnnotationHighlighter(self.editor.document(), original_lines)
+
         layout.addWidget(self.editor)
 
         # 안내 메시지
-        info_label = QLabel("💡 주석을 추가하려면 원하는 라인 끝에 # [NOTE] 주석내용 형식으로 작성하세요.")
+        info_label = QLabel("💡 새 주석: # (녹색) | 원본 주석: # (회색) | 수정/추가: 빨간색 | 자동 저장: 다른 노드 선택 시 또는 Ctrl+S")
         info_label.setStyleSheet("color: gray; font-size: 11px; padding: 5px;")
         layout.addWidget(info_label)
 
         self.setLayout(layout)
+
+    def update_path_label(self):
+        """경로 라벨 업데이트 (elided 처리)"""
+        from PySide2.QtGui import QFontMetrics
+
+        full_path = f"📄 {self.node.connected_file}"
+
+        # QFontMetrics로 텍스트 너비 계산
+        fm = QFontMetrics(self.path_label.font())
+
+        # 라벨의 현재 너비 사용 (동적으로 조절)
+        available_width = self.path_label.width()
+        if available_width < 100:  # 너무 작으면 기본값 사용
+            available_width = 300
+
+        # 텍스트가 너무 길면 중간을 ...으로 줄임
+        elided_text = fm.elidedText(full_path, Qt.ElideMiddle, available_width)
+        self.path_label.setText(elided_text)
+
+    def resizeEvent(self, event):
+        """위젯 크기 변경 시 경로 라벨 업데이트"""
+        super().resizeEvent(event)
+        self.update_path_label()
+
+    def open_file_location(self):
+        """파일이 있는 폴더를 파인더/탐색기로 열기"""
+        import subprocess
+        import os
+        import platform
+
+        file_path = self.node.connected_file
+        if not os.path.exists(file_path):
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "파일 없음", f"파일을 찾을 수 없습니다:\n{file_path}")
+            return
+
+        folder_path = os.path.dirname(file_path)
+
+        system = platform.system()
+        try:
+            if system == "Darwin":  # macOS
+                subprocess.run(["open", folder_path])
+            elif system == "Windows":
+                subprocess.run(["explorer", folder_path])
+            else:  # Linux
+                subprocess.run(["xdg-open", folder_path])
+        except Exception as e:
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "오류", f"폴더를 열 수 없습니다:\n{str(e)}")
 
     def load_file_content(self):
         """파일 내용 로드 (주석 포함)"""
@@ -99,8 +311,11 @@ class FileViewerWidget(QWidget):
 
         self.editor.setPlainText('\n'.join(annotated_lines))
 
-    def save_content(self):
+    def save_content(self, silent=True):
         """에디터 내용 저장 (주석 추출)"""
+        if not hasattr(self, 'editor'):
+            return  # 에디터가 없으면 (다중 선택 등) 저장 안 함
+
         content = self.editor.toPlainText()
         lines = content.split('\n')
 
@@ -123,8 +338,10 @@ class FileViewerWidget(QWidget):
         self.node.cached_content = '\n'.join(clean_lines)
         self.node.file_annotations = new_annotations
 
-        from PySide2.QtWidgets import QMessageBox
-        QMessageBox.information(self, "저장 완료", "변경 사항이 저장되었습니다.")
+        # silent=False일 때만 메시지 표시
+        if not silent:
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.information(self, "저장 완료", "변경 사항이 저장되었습니다.")
 
     def refresh_original(self):
         """원본 파일을 새로 읽어서 변경 사항 병합"""
@@ -179,28 +396,28 @@ class Arrow(QGraphicsPathItem):
         self.end_node = end_node
         self.label_text = label_text
 
-        # 화살표 스타일
+        # 화살표 스타일 (다크 테마)
         self.setZValue(-1)  # 노드 뒤에 그리기
-        pen = QPen(QColor(100, 100, 100), 2)
+        pen = QPen(QColor(150, 150, 150), 2)  # 밝은 회색
         pen.setStyle(Qt.SolidLine)
         self.setPen(pen)
 
         # 화살표 선택 가능하게 설정
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
 
-        # 레이블 텍스트 (배경과 함께)
+        # 레이블 텍스트 (배경과 함께, 다크 테마)
         self.label = QGraphicsTextItem(self)
         self.label.setPlainText(label_text)
-        self.label.setDefaultTextColor(QColor(50, 50, 50))
+        self.label.setDefaultTextColor(QColor(220, 220, 220))  # 밝은 텍스트
         font = self.label.font()
         font.setPointSize(10)
         font.setBold(True)
         self.label.setFont(font)
 
-        # 레이블 배경 추가 (가독성 향상)
+        # 레이블 배경 추가 (가독성 향상, 다크 테마)
         self.label.setFlag(QGraphicsItem.ItemIgnoresTransformations, False)
         self.label_bg = QGraphicsRectItem(self)
-        self.label_bg.setBrush(QBrush(QColor(255, 255, 255, 200)))  # 반투명 흰색
+        self.label_bg.setBrush(QBrush(QColor(45, 45, 45, 220)))  # 반투명 다크 배경
         self.label_bg.setPen(QPen(Qt.NoPen))
         self.label_bg.setZValue(-0.5)
 
@@ -442,6 +659,93 @@ class EditableTextItem(QGraphicsTextItem):
             self.setTextCursor(cursor)
 
 
+class ClickableLinkText(QGraphicsTextItem):
+    """클릭 가능한 링크 텍스트 (파일 경로 열기, elided 처리)"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTextInteractionFlags(Qt.NoTextInteraction)  # 읽기 전용
+        self.is_name_field = False
+        self.setAcceptHoverEvents(True)
+        self.is_hovering = False
+        self.full_text = ""  # 원본 텍스트 저장
+        self.max_width = 113  # 최대 너비 (원래 크기로 복원)
+
+    def setPlainText(self, text):
+        """텍스트 설정 (elided 처리)"""
+        self.full_text = text
+        self.updateElidedText()
+
+    def toPlainText(self):
+        """원본 텍스트 반환"""
+        return self.full_text
+
+    def updateElidedText(self):
+        """텍스트를 elided 처리하여 표시"""
+        from PySide2.QtGui import QFontMetrics
+
+        if not self.full_text:
+            super().setPlainText("")
+            return
+
+        fm = QFontMetrics(self.font())
+        elided = fm.elidedText(self.full_text, Qt.ElideMiddle, self.max_width)
+        super().setPlainText(elided)
+
+        # 툴팁에 전체 텍스트 표시
+        self.setToolTip(self.full_text)
+
+    def hoverEnterEvent(self, event):
+        """마우스 호버 시 커서 변경"""
+        from PySide2.QtGui import QCursor
+        from PySide2.QtCore import Qt as QtCore
+        self.is_hovering = True
+        self.setCursor(QCursor(QtCore.PointingHandCursor))
+        # 텍스트 색상 변경 (다크 테마)
+        self.setDefaultTextColor(QColor(170, 200, 255))
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event):
+        """마우스 호버 종료"""
+        self.is_hovering = False
+        self.unsetCursor()
+        # 텍스트 색상 복원 (다크 테마)
+        self.setDefaultTextColor(QColor(130, 170, 255))
+        super().hoverLeaveEvent(event)
+
+    def mousePressEvent(self, event):
+        """클릭 시 파일 위치 열기"""
+        if isinstance(self.parentItem(), FileNode):
+            node = self.parentItem()
+            if node.connected_file:
+                self.open_file_location(node.connected_file)
+        event.accept()
+
+    def open_file_location(self, file_path):
+        """파일이 있는 폴더를 파인더/탐색기로 열기"""
+        import subprocess
+        import os
+        import platform
+
+        if not os.path.exists(file_path):
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.warning(None, "파일 없음", f"파일을 찾을 수 없습니다:\n{file_path}")
+            return
+
+        folder_path = os.path.dirname(file_path)
+
+        system = platform.system()
+        try:
+            if system == "Darwin":  # macOS
+                subprocess.run(["open", folder_path])
+            elif system == "Windows":
+                subprocess.run(["explorer", folder_path])
+            else:  # Linux
+                subprocess.run(["xdg-open", folder_path])
+        except Exception as e:
+            from PySide2.QtWidgets import QMessageBox
+            QMessageBox.warning(None, "오류", f"폴더를 열 수 없습니다:\n{str(e)}")
+
+
 class FileNode(QGraphicsItem):
     """드래그 가능한 파일 노드"""
     def __init__(self, x=0, y=0):
@@ -450,10 +754,10 @@ class FileNode(QGraphicsItem):
         self.setFlag(QGraphicsItem.ItemIsSelectable)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges)
 
-        # 노드 크기
-        self.width = 200
-        self.height = 120
-        self.corner_radius = 15
+        # 노드 크기 (width는 원래대로, height만 2/3로 축소)
+        self.width = 133  # 원래 크기 유지
+        self.height = 53  # 80 * 2/3
+        self.corner_radius = 7
 
         # 연결된 화살표들
         self.arrows = []
@@ -471,49 +775,64 @@ class FileNode(QGraphicsItem):
         self.name_text = EditableTextItem(self)
         self.name_text.is_name_field = True
         self.name_text.setPlainText("새 노드")
-        self.name_text.setPos(10, 10)
-        self.name_text.setDefaultTextColor(QColor(0, 0, 0))
+        self.name_text.setPos(10, 5)  # 패딩 조정
+        self.name_text.setDefaultTextColor(QColor(220, 220, 220))  # 밝은 회색 (다크 테마)
         font = self.name_text.font()
-        font.setPointSize(12)
+        font.setPointSize(11)  # 폰트 크기
         font.setBold(True)
         self.name_text.setFont(font)
 
-        # 텍스트 크기는 화면 축소/확대에 따라 변경되도록 함
+        # 텍스트 줄바꿈 비활성화
         self.name_text.setFlag(QGraphicsItem.ItemIsFocusable, True)
-        self.name_text.setTextWidth(180)  # 노드 너비에 맞춰 텍스트 줄바꿈
+        self.name_text.setTextWidth(-1)  # -1로 설정하면 줄바꿈 없음
 
-        # 링크 텍스트 (하단, 개선된 EditableTextItem 사용)
-        self.link_text = EditableTextItem(self)
+        # 링크 텍스트 (하단, 클릭 가능)
+        self.link_text = ClickableLinkText(self)
         self.link_text.is_name_field = False
         self.link_text.setPlainText("링크 없음")
-        self.link_text.setPos(10, self.height - 35)
-        self.link_text.setDefaultTextColor(QColor(100, 100, 255))
+        self.link_text.setPos(10, self.height - 20)  # 크기에 맞게 위치 조정
+        self.link_text.setDefaultTextColor(QColor(130, 170, 255))  # 밝은 파란색 (다크 테마)
         link_font = self.link_text.font()
-        link_font.setPointSize(9)
+        link_font.setPointSize(8)  # 폰트 크기
         self.link_text.setFont(link_font)
 
-        # 링크 텍스트도 화면 축소/확대에 따라 변경
+        # 링크 텍스트도 줄바꿈 비활성화
         self.link_text.setFlag(QGraphicsItem.ItemIsFocusable, True)
-        self.link_text.setTextWidth(180)
+        self.link_text.setTextWidth(-1)
 
     def update_node_size(self):
-        """텍스트 너비에 맞춰 노드 크기 조정 - 이제는 사용하지 않음"""
-        # 텍스트 너비가 고정되어 있으므로 노드 크기는 변경하지 않음
-        pass
+        """텍스트 너비에 맞춰 노드 크기 조정"""
+        # 이름 텍스트 너비 계산
+        name_width = self.name_text.boundingRect().width() + 20  # 패딩
+        link_width = self.link_text.boundingRect().width() + 20
+
+        # 최소 너비 133, 최대 너비 제한 없음
+        new_width = max(133, name_width, link_width)
+
+        if new_width != self.width:
+            self.prepareGeometryChange()
+            self.width = new_width
+
+            # 링크 텍스트 위치 업데이트 (노드 크기 변경 시)
+            self.link_text.setPos(10, self.height - 20)
+
+            # 연결된 화살표 업데이트
+            for arrow in self.arrows:
+                arrow.update_position()
 
     def boundingRect(self):
         """노드의 경계 사각형"""
         return QRectF(0, 0, self.width, self.height)
 
     def paint(self, painter, option, widget):
-        """노드 그리기"""
-        # 선택 여부에 따라 색상 변경
+        """노드 그리기 (다크 테마)"""
+        # 배경은 항상 동일, 테두리만 변경
+        painter.setBrush(QBrush(QColor(60, 60, 60)))  # 회색 배경
+
         if self.isSelected():
-            painter.setBrush(QBrush(QColor(220, 240, 255)))
-            painter.setPen(QPen(QColor(0, 120, 215), 2))
+            painter.setPen(QPen(QColor(150, 50, 50), 3))  # 선택 시 어두운 붉은색 테두리 (더 두껍게)
         else:
-            painter.setBrush(QBrush(QColor(255, 255, 255)))
-            painter.setPen(QPen(QColor(150, 150, 150), 1))
+            painter.setPen(QPen(QColor(100, 100, 100), 1))  # 기본 회색 테두리
 
         # 라운드 사각형 그리기
         painter.drawRoundedRect(0, 0, self.width, self.height,
@@ -558,8 +877,59 @@ class NodeGraphicsView(QGraphicsView):
         # 키보드 포커스 활성화
         self.setFocusPolicy(Qt.StrongFocus)
 
-        # 배경 색상
-        self.setBackgroundBrush(QBrush(QColor(245, 245, 245)))
+        # 배경 색상 (에딧창과 동일하게)
+        self.setBackgroundBrush(QBrush(QColor(30, 30, 30)))
+
+        # 스크롤바 스타일 설정 (두께감 있는 3D 효과)
+        self.setStyleSheet("""
+            QScrollBar:vertical {
+                border: 1px solid #1a1a1a;
+                background: #2b2b2b;
+                width: 10px;
+                margin: 0px 0px 0px 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #666666, stop:0.5 #555555, stop:1 #444444);
+                min-height: 20px;
+                border-radius: 0px;
+                border: 1px solid #333333;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #777777, stop:0.5 #666666, stop:1 #555555);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: none;
+            }
+
+            QScrollBar:horizontal {
+                border: 1px solid #1a1a1a;
+                background: #2b2b2b;
+                height: 10px;
+                margin: 0px 0px 0px 0px;
+            }
+            QScrollBar::handle:horizontal {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #666666, stop:0.5 #555555, stop:1 #444444);
+                min-width: 20px;
+                border-radius: 0px;
+                border: 1px solid #333333;
+            }
+            QScrollBar::handle:horizontal:hover {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #777777, stop:0.5 #666666, stop:1 #555555);
+            }
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+                width: 0px;
+            }
+            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+                background: none;
+            }
+        """)
 
         # 확대/축소 레벨
         self.zoom_level = 1.0
@@ -575,6 +945,9 @@ class NodeGraphicsView(QGraphicsView):
 
         # 초기 뷰를 중앙으로 설정
         self.centerOn(0, 0)
+
+        # 노드 선택 변경 감지
+        self.scene.selectionChanged.connect(self.on_selection_changed)
 
     def mousePressEvent(self, event):
         """마우스 클릭 이벤트"""
@@ -1126,6 +1499,75 @@ class NodeGraphicsView(QGraphicsView):
                 return widget
         return None
 
+    def on_selection_changed(self):
+        """노드 선택 변경 시 파일 뷰어 자동 업데이트"""
+        selected_items = self.scene.selectedItems()
+
+        # 선택된 파일 노드만 필터링
+        selected_nodes = [item for item in selected_items if isinstance(item, FileNode)]
+
+        main_window = self.get_main_window()
+        if not main_window:
+            return
+
+        # 다중 선택 시
+        if len(selected_nodes) > 1:
+            # 기존 파일 뷰어 자동 저장
+            old_layout = main_window.node_file_viewer.layout()
+            if old_layout:
+                for i in range(old_layout.count()):
+                    item = old_layout.itemAt(i)
+                    widget = item.widget()
+                    if isinstance(widget, FileViewerWidget):
+                        widget.save_content(silent=True)
+                        break
+
+                # 모든 자식 위젯 제거
+                while old_layout.count():
+                    item = old_layout.takeAt(0)
+                    widget = item.widget()
+                    if widget:
+                        widget.hide()
+                        widget.setParent(None)
+
+            # 다중 선택 메시지 표시
+            file_viewer = FileViewerWidget(None, main_window, multi_selection=True)
+
+            if not old_layout:
+                new_layout = QVBoxLayout()
+                new_layout.setContentsMargins(5, 5, 5, 5)
+                main_window.node_file_viewer.setLayout(new_layout)
+                old_layout = new_layout
+
+            old_layout.addWidget(file_viewer)
+
+        # 단일 노드 선택 시
+        elif len(selected_nodes) == 1:
+            node = selected_nodes[0]
+            # 파일이 연결된 노드만 뷰어 열기
+            if node.connected_file:
+                main_window.open_file_viewer(node)
+
+        # 선택 해제 시 (아무것도 선택 안 됨)
+        else:
+            # 기존 파일 뷰어 자동 저장
+            old_layout = main_window.node_file_viewer.layout()
+            if old_layout:
+                for i in range(old_layout.count()):
+                    item = old_layout.itemAt(i)
+                    widget = item.widget()
+                    if isinstance(widget, FileViewerWidget):
+                        widget.save_content(silent=True)
+                        break
+
+                # 모든 자식 위젯 제거하여 빈 화면 표시
+                while old_layout.count():
+                    item = old_layout.takeAt(0)
+                    widget = item.widget()
+                    if widget:
+                        widget.hide()
+                        widget.setParent(None)
+
     def add_node_at_pos(self, pos):
         """특정 위치에 노드 추가"""
         scene_pos = self.mapToScene(pos)
@@ -1585,6 +2027,9 @@ class FileReferenceAnalyzer(QMainWindow):
         self.setWindowTitle("파일 참조 분석기")
         self.setGeometry(100, 100, 800, 600)
 
+        # 다크 테마 적용
+        self.apply_dark_theme()
+
         # 메뉴바 설정
         self.create_menu_bar()
 
@@ -1612,7 +2057,13 @@ class FileReferenceAnalyzer(QMainWindow):
 
     def create_node_graph_tab(self):
         """노드 그래프 탭 생성 (좌: 그래프, 우: 파일 뷰어)"""
-        # 수평 스플리터를 탭 위젯으로 직접 사용
+        # 컨테이너 위젯 생성 (여백 추가)
+        container = QWidget()
+        container.setStyleSheet("background-color: #404040;")  # 선택된 탭과 동일한 배경색
+        container_layout = QVBoxLayout()
+        container_layout.setContentsMargins(10, 10, 10, 10)  # 상하좌우 여백 10px
+
+        # 수평 스플리터
         self.node_graph_splitter = QSplitter(Qt.Horizontal)
 
         # 좌측: 노드 그래프 뷰
@@ -1646,18 +2097,27 @@ class FileReferenceAnalyzer(QMainWindow):
             }
         """)
 
-        return self.node_graph_splitter
+        container_layout.addWidget(self.node_graph_splitter)
+        container.setLayout(container_layout)
+        return container
 
     def open_file_viewer(self, node):
         """파일 뷰어를 우측 패널에 표시"""
-        print(f"[DEBUG] open_file_viewer 호출됨: {node.name_text.toPlainText()}")
+        print(f"[DEBUG] open_file_viewer 호출됨: {node.name_text.toPlainText() if node else 'None'}")
 
         # 노드 그래프 탭으로 전환
         self.tab_widget.setCurrentIndex(0)
 
-        # 기존 위젯들을 안전하게 제거
+        # 기존 파일 뷰어가 있으면 자동 저장
         old_layout = self.node_file_viewer.layout()
         if old_layout:
+            for i in range(old_layout.count()):
+                item = old_layout.itemAt(i)
+                widget = item.widget()
+                if isinstance(widget, FileViewerWidget):
+                    widget.save_content(silent=True)  # 조용히 자동 저장
+                    break
+
             # 모든 자식 위젯 제거
             while old_layout.count():
                 item = old_layout.takeAt(0)
@@ -1684,6 +2144,7 @@ class FileReferenceAnalyzer(QMainWindow):
         """파일 참조 분석 탭 생성"""
         tab_widget = QWidget()
         main_layout = QVBoxLayout()
+        main_layout.setContentsMargins(10, 10, 10, 10)  # 상하좌우 여백 10px
         
         # 파일 선택 섹션
         file_layout = QHBoxLayout()
@@ -2389,7 +2850,148 @@ class FileReferenceAnalyzer(QMainWindow):
                 continue
         
         return best_path
-    
+
+    def apply_dark_theme(self):
+        """다크 테마 적용"""
+        dark_stylesheet = """
+            QMainWindow, QWidget {
+                background-color: #2b2b2b;
+                color: #d4d4d4;
+            }
+
+            QMenuBar {
+                background-color: #3c3c3c;
+                color: #d4d4d4;
+                border-bottom: 1px solid #555;
+            }
+
+            QMenuBar::item {
+                background-color: transparent;
+                padding: 4px 12px;
+            }
+
+            QMenuBar::item:selected {
+                background-color: #094771;
+            }
+
+            QMenu {
+                background-color: #3c3c3c;
+                color: #d4d4d4;
+                border: 1px solid #555;
+            }
+
+            QMenu::item:selected {
+                background-color: #094771;
+            }
+
+            QTabWidget::pane {
+                border: none;
+                background-color: #404040;
+            }
+
+            QTabBar::tab {
+                background-color: #353535;
+                color: #d4d4d4;
+                padding: 8px 16px;
+                border: 1px solid #666;
+                border-bottom: 1px solid #555;
+                border-top-left-radius: 4px;
+                border-top-right-radius: 4px;
+            }
+
+            QTabBar::tab:selected {
+                background-color: #404040;
+                border-bottom: 1px solid #404040;
+            }
+
+            QTabBar::tab:!selected {
+                margin-top: 2px;
+            }
+
+            QPushButton {
+                background-color: #3c3c3c;
+                color: #d4d4d4;
+                border: 1px solid #555;
+                padding: 5px 15px;
+                border-radius: 3px;
+            }
+
+            QPushButton:hover {
+                background-color: #094771;
+            }
+
+            QPushButton:pressed {
+                background-color: #063a5f;
+            }
+
+            QTextEdit, QPlainTextEdit {
+                background-color: #1e1e1e;
+                color: #d4d4d4;
+                border: 1px solid #555;
+                selection-background-color: #264f78;
+            }
+
+            QTreeWidget {
+                background-color: #252526;
+                color: #d4d4d4;
+                border: 1px solid #555;
+                alternate-background-color: #2a2a2a;
+            }
+
+            QTreeWidget::item:selected {
+                background-color: #094771;
+            }
+
+            QTreeWidget::item:hover {
+                background-color: #2a373e;
+            }
+
+            QLabel {
+                color: #d4d4d4;
+            }
+
+            QSplitter::handle {
+                background-color: #555;
+            }
+
+            QScrollBar:vertical {
+                background-color: #2b2b2b;
+                width: 14px;
+                border: none;
+            }
+
+            QScrollBar::handle:vertical {
+                background-color: #555;
+                min-height: 20px;
+                border-radius: 7px;
+            }
+
+            QScrollBar::handle:vertical:hover {
+                background-color: #666;
+            }
+
+            QScrollBar:horizontal {
+                background-color: #2b2b2b;
+                height: 14px;
+                border: none;
+            }
+
+            QScrollBar::handle:horizontal {
+                background-color: #555;
+                min-width: 20px;
+                border-radius: 7px;
+            }
+
+            QScrollBar::handle:horizontal:hover {
+                background-color: #666;
+            }
+
+            QScrollBar::add-line, QScrollBar::sub-line {
+                border: none;
+                background: none;
+            }
+        """
+        self.setStyleSheet(dark_stylesheet)
 
     def create_menu_bar(self):
         """메뉴바 생성"""
@@ -2515,6 +3117,16 @@ class FileReferenceAnalyzer(QMainWindow):
         # 현재 파일 경로 초기화
         self.current_graph_file = None
 
+        # 에딧창 비우기
+        old_layout = self.node_file_viewer.layout()
+        if old_layout:
+            while old_layout.count():
+                item = old_layout.takeAt(0)
+                widget = item.widget()
+                if widget:
+                    widget.hide()
+                    widget.setParent(None)
+
         # 씬을 중앙으로 이동
         self.node_view.centerOn(0, 0)
 
@@ -2567,6 +3179,16 @@ class FileReferenceAnalyzer(QMainWindow):
         current_tab_index = self.tab_widget.currentIndex()
 
         if current_tab_index == 0:  # 노드 그래프 탭
+            # 먼저 현재 에딧창의 내용을 자동 저장
+            old_layout = self.node_file_viewer.layout()
+            if old_layout:
+                for i in range(old_layout.count()):
+                    item = old_layout.itemAt(i)
+                    widget = item.widget()
+                    if isinstance(widget, FileViewerWidget):
+                        widget.save_content(silent=True)
+                        break
+
             if not self.current_graph_file:
                 # 파일이 선택되지 않은 경우 Save As 다이얼로그 표시
                 self.save_as_file()
@@ -2608,6 +3230,16 @@ class FileReferenceAnalyzer(QMainWindow):
         current_tab_index = self.tab_widget.currentIndex()
 
         if current_tab_index == 0:  # 노드 그래프 탭
+            # 먼저 현재 에딧창의 내용을 자동 저장
+            old_layout = self.node_file_viewer.layout()
+            if old_layout:
+                for i in range(old_layout.count()):
+                    item = old_layout.itemAt(i)
+                    widget = item.widget()
+                    if isinstance(widget, FileViewerWidget):
+                        widget.save_content(silent=True)
+                        break
+
             # 프로젝트 폴더가 없으면 생성
             if not os.path.exists(self.project_folder):
                 os.makedirs(self.project_folder)
